@@ -5,6 +5,17 @@ from bisect import bisect_left, bisect_right
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import QLabel, QWidget
+from theme import (
+    ACCENT,
+    BORDER,
+    EXPORTED,
+    IN_POINT,
+    MUTED,
+    PANEL,
+    PLAYHEAD,
+    SEGMENT_EDGE,
+    TRACK,
+)
 from timestamp_manager import format_time
 
 MARGIN = 10
@@ -17,6 +28,12 @@ MIN_LABEL_GAP = 80
 MIN_SPAN = 20.0  # Seconds shown at full zoom.
 MIN_SEGMENT = 0.1
 TICK_INTERVALS = [1, 2, 5, 10, 30, 60, 120, 300, 600, 1800, 3600, 7200]
+
+
+def translucent(colour, alpha):
+    colour = QColor(colour)
+    colour.setAlpha(alpha)
+    return colour
 
 
 class TimelineWidget(QWidget):
@@ -50,10 +67,7 @@ class TimelineWidget(QWidget):
         self.setMouseTracking(True)
 
         self.drag_label = QLabel(self)
-        self.drag_label.setStyleSheet(
-            "background-color: #333; color: white; padding: 2px 6px; "
-            "border-radius: 3px; font-size: 10px;"
-        )
+        self.drag_label.setObjectName("dragLabel")
         self.drag_label.hide()
 
         # Limits how often dragging seeks, so the decoder can keep up.
@@ -242,11 +256,11 @@ class TimelineWidget(QWidget):
         painter.setRenderHint(QPainter.Antialiasing)
         outer = QPainterPath()
         outer.addRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6)
-        painter.fillPath(outer, QColor("#2a2a2a"))
+        painter.fillPath(outer, QColor(PANEL))
         painter.setClipPath(outer)
 
         track = QRectF(MARGIN, TRACK_TOP, self._track_width(), TRACK_HEIGHT)
-        painter.fillRect(track, QColor("#3c3c3c"))
+        painter.fillRect(track, QColor(TRACK))
         if self.duration:
             self._draw_times(painter)
             self._draw_segments(painter)
@@ -254,7 +268,7 @@ class TimelineWidget(QWidget):
             self._draw_markers(painter)
 
         painter.setClipping(False)
-        painter.setPen(QPen(QColor("#444"), 1))
+        painter.setPen(QPen(QColor(BORDER), 1))
         painter.drawPath(outer)
 
     def _draw_times(self, painter):
@@ -264,7 +278,7 @@ class TimelineWidget(QWidget):
             TICK_INTERVALS[-1],
         )
         painter.setFont(QFont("Arial", 8))
-        painter.setPen(QPen(QColor("#969696"), 1))
+        painter.setPen(QPen(QColor(MUTED), 1))
         tick = int(self.view_start // interval) * interval
         while tick <= self.view_start + self.view_span:
             if tick >= self.view_start:
@@ -278,8 +292,8 @@ class TimelineWidget(QWidget):
             left, right = self.x_at(start), self.x_at(end)
             block = QRectF(left, TRACK_TOP, max(2.0, right - left), TRACK_HEIGHT)
             is_selected = index == self.selected
-            painter.fillRect(block, QColor(108, 92, 231, 220 if is_selected else 130))
-            painter.setPen(QPen(QColor("white" if is_selected else "#a99ff5"), 2))
+            painter.fillRect(block, translucent(ACCENT, 220 if is_selected else 130))
+            painter.setPen(QPen(QColor("white" if is_selected else SEGMENT_EDGE), 2))
             for x in (block.left(), block.right()):
                 painter.drawLine(
                     QPointF(x, TRACK_TOP), QPointF(x, TRACK_TOP + TRACK_HEIGHT)
@@ -292,7 +306,7 @@ class TimelineWidget(QWidget):
             left, right = self.x_at(start), self.x_at(end)
             painter.fillRect(
                 QRectF(left, EXPORT_TOP, max(2.0, right - left), EXPORT_HEIGHT),
-                QColor("#2ecc71"),
+                QColor(EXPORTED),
             )
 
     def _draw_keyframes(self, painter):
@@ -309,8 +323,8 @@ class TimelineWidget(QWidget):
     def _draw_markers(self, painter):
         if self.pending_in_point is not None:
             x = self.x_at(self.pending_in_point)
-            painter.setPen(QPen(QColor("#ffc800"), 2))
-            painter.setBrush(QColor(255, 200, 0, 100))
+            painter.setPen(QPen(QColor(IN_POINT), 2))
+            painter.setBrush(translucent(IN_POINT, 100))
             painter.drawPolygon(
                 QPolygonF(
                     [
@@ -322,7 +336,7 @@ class TimelineWidget(QWidget):
             )
             painter.setBrush(Qt.NoBrush)
         x = self.x_at(self.position)
-        painter.setPen(QPen(QColor("yellow"), 2))
+        painter.setPen(QPen(QColor(PLAYHEAD), 2))
         painter.drawLine(
             QPointF(x, TRACK_TOP - 5), QPointF(x, EXPORT_TOP + EXPORT_HEIGHT)
         )

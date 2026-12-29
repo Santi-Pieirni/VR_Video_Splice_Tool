@@ -55,6 +55,11 @@ class TimestampManager(QObject):
             self.segments[index] = Segment(start, end)
             self.segments_changed.emit()
 
+    def move_segment(self, source, target):
+        """Move a segment to another position. Segments are exported in this order."""
+        self.segments.insert(target, self.segments.pop(source))
+        self.segments_changed.emit()
+
     def restore(self, ranges):
         """Replace all segments with (start, end) pairs."""
         self.segments = [Segment(start, end) for start, end in ranges]

@@ -42,6 +42,11 @@ class VideoPlayer(QWidget):
         self.preview.setMinimumHeight(300)
         layout.addWidget(self.preview, 1)
 
+        # Shown until the first video is opened
+        self.placeholder = QLabel("Open a video to start")
+        self.placeholder.setObjectName("videoPlaceholder")
+        QVBoxLayout(self.preview).addWidget(self.placeholder, alignment=Qt.AlignCenter)
+
         # Controls
         controls_layout = QHBoxLayout()
 
@@ -144,90 +149,6 @@ class VideoPlayer(QWidget):
         for button in self.findChildren(QPushButton):
             button.setFocusPolicy(Qt.NoFocus)
 
-        # Button color theming: green tinted play, red tinted stop, with hover/pressed states
-        # Use object names so only these buttons are affected.
-        self.setStyleSheet(
-            """
-            #playButton {
-                background-color: #2ecc71;
-                color: white;
-                border: 1px solid #27ae60;
-                border-radius: 4px;
-                padding: 6px 10px;
-            }
-            #playButton:hover {
-                background-color: #27ae60;
-            }
-            #playButton:pressed {
-                background-color: #1e8449;
-            }
-
-            #stopButton {
-                background-color: #e74c3c;
-                color: white;
-                border: 1px solid #c0392b;
-                border-radius: 4px;
-                padding: 6px 10px;
-            }
-            #stopButton:hover {
-                background-color: #c0392b;
-            }
-            #stopButton:pressed {
-                background-color: #922b21;
-            }
-
-            #jumpButton {
-                background-color: #5dade2;
-                color: white;
-                border: 1px solid #3498db;
-                border-radius: 4px;
-                padding: 6px 10px;
-            }
-            #jumpButton:hover {
-                background-color: #3498db;
-            }
-            #jumpButton:pressed {
-                background-color: #2874a6;
-            }
-
-            #viewButton {
-                background-color: #1f1f1f;
-                color: white;
-                border: 1px solid #d6e0e8;
-                border-radius: 4px;
-                padding: 4px 12px;
-            }
-            #viewButton:hover {
-                background-color: #3a5870;
-            }
-            #viewButton:pressed {
-                background-color: #506d84;
-            }
-
-            #timeContainer {
-                background-color: #3a3a3a;
-                border: 1px solid #555;
-                border-radius: 6px;
-                border-color: #FFD700;
-            }
-            #timeLabel {
-                color: white;
-                font-size: 14px;
-                font-weight: bold;
-                padding-left: 6px;
-                padding-right: 6px;
-            }
-
-            #jumpButton,
-            #playButton,
-            #stopButton {
-                color: white;
-                font-size: 14px;
-                font-weight: bold;
-            }
-            """
-        )
-
     @property
     def duration(self):
         """Video length in seconds, or 0 until it is known"""
@@ -239,6 +160,7 @@ class VideoPlayer(QWidget):
 
     def load_video(self, file_path):
         """Load a video file, paused on its first frame"""
+        self.placeholder.hide()
         self.preview.load(file_path)
 
     def toggle_playback(self):

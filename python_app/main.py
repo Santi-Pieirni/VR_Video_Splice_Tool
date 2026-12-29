@@ -22,8 +22,8 @@ from PySide6.QtWidgets import (
 )
 from segment_store import load_segments, save_segments, set_aside, store_path
 from splice_engine import SpliceError, plan_export
-from timeline import TimelinePanel
-from timestamp_manager import format_time
+from theme import DANGER_TEXT, EXPORTED, STYLE_SHEET, TEXT
+from timeline import SegmentRow, TimelinePanel
 from video_player import VideoPlayer
 
 WINDOW_WIDTH, WINDOW_HEIGHT = 1760, 1120
@@ -52,6 +52,11 @@ SHORTCUTS = """
 <tr><td><b>Shift + Wheel</b></td><td>Scroll</td></tr>
 <tr><td><b>Drag segment edges</b></td><td>Adjust</td></tr>
 <tr><td><b>Green bar</b></td><td>What will be exported</td></tr>
+</table>
+<h3>Segment list</h3>
+<table cellpadding="3">
+<tr><td><b>Double-click</b></td><td>Jump to the segment's start</td></tr>
+<tr><td><b>Drag</b></td><td>Change the export order</td></tr>
 </table>
 """
 
@@ -103,6 +108,7 @@ class VRSplicerApp(QMainWindow):
         self.timeline_panel.segment_resized.connect(
             self.timestamp_manager.resize_segment
         )
+        self.timeline_panel.segment_moved.connect(self.timestamp_manager.move_segment)
         self.timeline_panel.all_segments_cleared.connect(self.on_all_segments_cleared)
         self.timeline_panel.drag_started.connect(self.on_drag_started)
         self.timeline_panel.drag_ended.connect(self.on_drag_ended)
@@ -116,18 +122,6 @@ class VRSplicerApp(QMainWindow):
         self.splitter.setStretchFactor(0, 1)
         self.splitter.setStretchFactor(1, 0)
         self.splitter.setSizes([self.width() - SIDEBAR_WIDTH, SIDEBAR_WIDTH])
-        self.splitter.setStyleSheet(
-            """
-            QSplitter::handle {
-                background-color: #466480;
-                border-radius: 2px;
-                margin: 0 3px;
-            }
-            QSplitter::handle:hover {
-                background-color: #8a97a8;
-            }
-            """
-        )
         layout.addWidget(self.splitter, 1)
         layout.addWidget(self.timeline_panel)
 
@@ -177,76 +171,9 @@ class VRSplicerApp(QMainWindow):
 
         ffmpeg_layout.addWidget(bottom_row_widget)
 
-        # Apply styling to file selection elements
-        bottom_row_widget.setStyleSheet(
-            """
-            #sourceVideoLabel {
-                color: #dce8ef;
-                font-size: 11px;
-                font-weight: bold;
-            }
-
-            #selectedFileLabel {
-                background-color: #1f1f1f;
-                color: white;
-                border: 1px solid #d6e0e8;
-                border-radius: 2px;
-                padding: 5px 10px;
-                font-size: 13px;
-            }
-
-            #browseButton, #helpButton {
-                background-color: #1f1f1f;
-                color: white;
-                border: 1px solid #d6e0e8;
-                border-radius: 2px;
-                padding: 5px 10px;
-                font-size: 13px;
-                font-weight: bold;
-            }
-
-            #helpButton {
-                padding: 5px 0;
-            }
-
-            #browseButton:hover, #helpButton:hover {
-                background-color: #3a5870;
-            }
-
-            #browseButton:pressed, #helpButton:pressed {
-                background-color: #506d84;
-            }
-            """
-        )
-
-        self.process_button.setStyleSheet(
-            """
-            #processButton {
-                background-color: #6c5ce7;
-                color: white;
-                border: 1px solid #5849c7;
-                border-radius: 4px;
-                padding: 6px 10px;
-                font-size: 14px;
-                font-weight: bold;
-            }
-            #processButton:hover {
-                background-color: #5849c7;
-            }
-            #processButton:pressed {
-                background-color: #4637a9;
-            }
-            #processButton:disabled {
-                background-color: #697586;
-                border-color: #5b6675;
-                color: #cfd4d5;
-            }
-            """
-        )
-
         # Progress display
         self.progress_label = QLabel("Ready")
-        self.progress_label.setStyleSheet("color: #dce8ef; font-size: 10px;")
+        self.progress_label.setObjectName("statusLabel")
         ffmpeg_layout.addWidget(self.progress_label)
 
         # Progress bar
@@ -255,20 +182,6 @@ class VRSplicerApp(QMainWindow):
         self.progress_bar.setMaximum(100)
         self.progress_bar.setValue(0)
         self.progress_bar.setTextVisible(True)
-        self.progress_bar.setStyleSheet("""
-            QProgressBar {
-                border: 1px solid #555;
-                border-radius: 4px;
-                text-align: center;
-                background-color: #2a2a2a;
-                color: white;
-                font-size: 10px;
-            }
-            QProgressBar::chunk {
-                background-color: #6c5ce7;
-                border-radius: 3px;
-            }
-        """)
         self.progress_bar.setVisible(False)
         ffmpeg_layout.addWidget(self.progress_bar)
 
@@ -373,7 +286,7 @@ class VRSplicerApp(QMainWindow):
         """Refresh the timeline, segment list and export plan"""
         segments = self.timestamp_manager.segments
         self.export_plan = []
-        notes = [""] * len(segments)
+        rows = [SegmentRow.of(s.start, s.end) for s in segments]
         if self.media_index and segments:
             try:
                 self.export_plan = plan_export(
@@ -389,18 +302,12 @@ class VRSplicerApp(QMainWindow):
                 for ticks in (clip.start_pts, clip.end_pts)
             )
             export_ranges.append((start, end))
-            notes[numbers[0]] = (
-                f"\nexports as {format_time(start, True)} → {format_time(end, True)}"
-            )
+            rows[numbers[0]] = rows[numbers[0]].exported_as(start, end)
             for number in numbers[1:]:
-                notes[number] = f"\nexports as part of segment {numbers[0] + 1}"
+                rows[number] = rows[number].exported_with(numbers[0] + 1)
         self.timeline_panel.set_segments(
             [(s.start, s.end) for s in segments],
-            [
-                f"Segment {i + 1}: {format_time(s.start, True)} → "
-                f"{format_time(s.end, True)}{note}"
-                for i, (s, note) in enumerate(zip(segments, notes))
-            ],
+            rows,
             export_ranges,
             self.timestamp_manager.pending_in_point,
         )
@@ -456,13 +363,9 @@ class VRSplicerApp(QMainWindow):
 
     def show_status(self, message, kind="info"):
         """Show a status message below the export button"""
-        style = {
-            "info": "color: #dce8ef; font-size: 10px;",
-            "success": "color: #2ecc71; font-size: 10px; font-weight: bold;",
-            "error": "color: #e74c3c; font-size: 10px; font-weight: bold;",
-        }[kind]
+        colour = {"info": TEXT, "success": EXPORTED, "error": DANGER_TEXT}[kind]
         self.progress_label.setText(message)
-        self.progress_label.setStyleSheet(style)
+        self.progress_label.setStyleSheet(f"color: {colour};")
 
     @property
     def is_exporting(self):
@@ -567,19 +470,7 @@ if __name__ == "__main__":
     QSurfaceFormat.setDefaultFormat(surface_format)
 
     app = QApplication(sys.argv)
-    app.setStyleSheet(
-        """
-        QMainWindow,
-        QMainWindow > QWidget {
-            background-color: #304b61;
-            color: #eef4f8;
-        }
-
-        QLabel {
-            color: #eef4f8;
-        }
-        """
-    )
+    app.setStyleSheet(STYLE_SHEET)
 
     window = VRSplicerApp()
 
