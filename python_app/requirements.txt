@@ -1,4 +1,5 @@
-PyQt5>=5.15.0
-python-vlc>=3.0.0
+PyQt5==5.15.11
+python-vlc==3.0.21203
+av==18.1.0
 
 

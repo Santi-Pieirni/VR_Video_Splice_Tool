@@ -349,7 +349,7 @@ class SegmentListWidget(QWidget):
 
     def __init__(self):
         super().__init__()
-        self.segments = []  # List of (in_point, out_point) tuples
+        self.segments = []  # Display text for each segment
         self.init_ui()
 
     def init_ui(self):
@@ -439,17 +439,6 @@ class SegmentListWidget(QWidget):
             """
         )
 
-    def add_segment(self, in_point, out_point):
-        """Add a segment to the list"""
-        self.segments.append((in_point, out_point))
-        self.update_list()
-
-    def remove_segment(self, index):
-        """Remove segment at index"""
-        if 0 <= index < len(self.segments):
-            self.segments.pop(index)
-            self.update_list()
-
     def _clear_segments_internal(self):
         """Internal clear without emitting signal (for programmatic updates)"""
         self.segments = []
@@ -464,9 +453,8 @@ class SegmentListWidget(QWidget):
         """Update the list widget with current segments"""
         self.list_widget.clear()
 
-        for i, (in_point, out_point) in enumerate(self.segments):
-            item_text = f"Segment {i + 1}: {in_point} → {out_point}"
-            item = QListWidgetItem(item_text)
+        for i, text in enumerate(self.segments):
+            item = QListWidgetItem(text)
             item.setData(Qt.UserRole, i)
             self.list_widget.addItem(item)
 
@@ -482,13 +470,8 @@ class SegmentListWidget(QWidget):
         """Delete the currently selected segment"""
         current_row = self.list_widget.currentRow()
         if current_row >= 0:
-            self.remove_segment(current_row)
             self.segment_deleted.emit(current_row)
             self.delete_button.setEnabled(self.list_widget.count() > 0)
-
-    def get_segments(self):
-        """Get all segments"""
-        return self.segments
 
 
 class TimelinePanel(QWidget):
@@ -543,10 +526,9 @@ class TimelinePanel(QWidget):
         self.timeline.add_marker(out_position, "out")
 
     def update_segment_list(self, segments):
-        """Update segment list with new segments"""
-        self.segment_list._clear_segments_internal()
-        for in_point, out_point in segments:
-            self.segment_list.add_segment(in_point, out_point)
+        """Show one line of text per segment"""
+        self.segment_list.segments = list(segments)
+        self.segment_list.update_list()
 
     def clear_all(self):
         """Clear timeline markers and segment list"""
@@ -578,10 +560,6 @@ class TimelinePanel(QWidget):
         self.timeline.clear_markers()
         self.timeline.clear_pending_marker()
         self.all_segments_cleared.emit()
-
-    def get_segments(self):
-        """Get all segments from segment list"""
-        return self.segment_list.get_segments()
 
     def sync_timeline_with_segments(self, segment_positions):
         """Sync timeline markers with current segment positions"""

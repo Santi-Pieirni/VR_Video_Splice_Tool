@@ -122,7 +122,7 @@ class VLCWrapper(QObject):
         if self.player is None:
             return False
 
-        self.player.pause()
+        self.player.set_pause(1)
         self.is_playing = False
         return True
 

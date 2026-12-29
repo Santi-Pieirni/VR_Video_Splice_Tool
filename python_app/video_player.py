@@ -56,17 +56,11 @@ class ResizeHandle(QFrame):
             event.ignore()
 
 
-from timestamp_manager import TimestampManager
+from timestamp_manager import TimestampManager, format_time
 from vlc_wrapper import VLCWrapper
 
 
 class VideoPlayer(QWidget):
-    in_point_set = pyqtSignal(str)  # Timestamp string when in point is set
-    out_point_set = pyqtSignal(str)  # Timestamp string when out point is set
-    pending_in_point_set = pyqtSignal(
-        str
-    )  # Timestamp string when pending in point is set
-    state_changed = pyqtSignal(str)  # State change from timestamp manager
     position_changed = pyqtSignal(float)  # Current position in seconds
 
     def __init__(self):
@@ -84,12 +78,6 @@ class VideoPlayer(QWidget):
 
         # Connect VLC signals
         self.vlc.video_ended.connect(self.reset_player_state)
-
-        # Connect timestamp manager signals
-        self.timestamp_manager.in_point_set.connect(self.in_point_set)
-        self.timestamp_manager.out_point_set.connect(self.out_point_set)
-        self.timestamp_manager.pending_in_point_set.connect(self.pending_in_point_set)
-        self.timestamp_manager.state_changed.connect(self.state_changed)
 
     def init_ui(self):
         layout = QVBoxLayout()
@@ -332,18 +320,11 @@ class VideoPlayer(QWidget):
             current_time = self.vlc.get_current_time()
             duration = self.vlc.get_duration()
 
-            current_str = self.format_time(current_time)
-            total_str = self.format_time(duration)
+            current_str = format_time(current_time)
+            total_str = format_time(duration)
             self.time_label.setText(f"{current_str} / {total_str}")
         except (RuntimeError, OSError) as e:
             print(f"Error updating time display: {e}")
-
-    def format_time(self, seconds):
-        """Format time in HH:MM:SS"""
-        hours = int(seconds // 3600)
-        minutes = int((seconds % 3600) // 60)
-        secs = int(seconds % 60)
-        return f"{hours:02d}:{minutes:02d}:{secs:02d}"
 
     def seek_to_time(self, seconds):
         """Seek to a specific time in seconds"""
@@ -418,17 +399,11 @@ class VideoPlayer(QWidget):
 
     def set_in_point(self):
         """Set in point at current position"""
-        current_time = self.vlc.get_current_time()
-        timestamp = self.format_time(current_time)
-
-        self.timestamp_manager.set_in_point(timestamp)
+        self.timestamp_manager.set_in_point(self.vlc.get_current_time())
 
     def set_out_point(self):
         """Set out point at current position"""
-        current_time = self.vlc.get_current_time()
-        timestamp = self.format_time(current_time)
-
-        self.timestamp_manager.set_out_point(timestamp)
+        self.timestamp_manager.set_out_point(self.vlc.get_current_time())
 
     def reset_player_state(self):
         """Reset player state after end"""
@@ -436,26 +411,6 @@ class VideoPlayer(QWidget):
         self.pause_playback()
         self.vlc.reset_player_state()
         self.update_time_display()
-
-    def get_timestamps(self):
-        """Get all recorded in/out timestamps"""
-        return self.timestamp_manager.get_timestamps()
-
-    def clear_timestamps(self):
-        """Clear all recorded timestamps"""
-        self.timestamp_manager.clear_timestamps()
-
-    def get_state(self):
-        """Get current timestamp manager state"""
-        return self.timestamp_manager.get_state()
-
-    def get_pending_in_point(self):
-        """Get current pending in point"""
-        return self.timestamp_manager.get_pending_in_point()
-
-    def reset_active_pair(self):
-        """Reset the current in-progress pair"""
-        self.timestamp_manager.reset_active_pair()
 
     def cleanup(self):
         """Clean up resources"""
