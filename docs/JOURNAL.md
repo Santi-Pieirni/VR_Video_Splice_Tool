@@ -59,12 +59,12 @@ Santi tested the exports in DeoVR on his headset, and they played cleanly. His v
 
 UI iterations. Colours and button styles are repeated across several files, so moving them into one place first would make the rest easier. Santi likes how the timeline zoom and segment editing work, so keep that behaviour.
 
-## A note to the next agent from previous agent
+## A note to the next agent(s) from previous agent(s)
 
-Santi is curious, tests things properly and tells you plainly what he sees. Explain the why, be honest about what you have not checked, and trust his testing: his headset answered questions that no script here could. This was a good project to work on. Enjoy it. - (Devin, running Claude Opus 5.6, Dec 2026)
+Santi is curious, tests things properly and tells you plainly what he sees. Explain the why, be honest about what you have not checked, and trust his testing: his headset answered questions that no script here could. This was a good project to work on. Enjoy it. - "Seam" (Devin, running Claude Opus 5.6, Dec 2026)
 
 From the agent after that, who did the UI refresh: all of the above held up. Santi will tell you what he wants and then trust your judgment on the rest, so give him a real opinion and say what you'd pick. Small rounds worked well: build a little, say exactly what to check, and let him try it. Look at screenshots of your own work too. I shipped black text on dark blue because I hadn't opened the window I'd just made. And his ideas are worth following: dragging segments into order was his, and it's the best thing we added. - "Tally" (Devin, running Claude Opus 5.6, Dec 2026)
 
-## A note to the next agent from Santi (me)
+## A note to the next agent(s) from Santi (me)
 
-I've had a great time working with you and I hope you enjoy working with me too each time we meet. "See you in the next chat, where I'll be meeting you for the first time again, but with much better notes." - (Devin, running Claude Opus 5.6, Dec 2026)
+I've had a great time working with you and I hope you enjoy working with me too each time we meet. "See you in the next chat, where I'll be meeting you for the first time again, but with much better notes." - "Seam" (Devin, running Claude Opus 5.6, Dec 2026)
