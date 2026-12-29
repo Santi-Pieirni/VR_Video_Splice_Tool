@@ -85,6 +85,16 @@ class SegmentListTest(unittest.TestCase):
                 self.assertEqual(self.list.currentRow(), moved)
                 self.assertEqual(self.panel.timeline.selected, moved)
 
+    def test_sort_restores_time_order_and_keeps_the_selection(self):
+        self.panel.sort_requested.connect(self.manager.sort_segments)
+        button = self.panel.segment_list.sort_button
+        self.assertTrue(button.isEnabled())
+        self.list.itemClicked.emit(self.list.item(3))
+        button.click()
+        self.assertEqual(self.times(), sorted(SEGMENTS))
+        self.assertEqual((self.list.currentRow(), self.panel.timeline.selected), (0, 0))
+        self.assertFalse(button.isEnabled())
+
     def test_double_click_seeks_to_the_start(self):
         seeks = []
         self.panel.seek_requested.connect(seeks.append)

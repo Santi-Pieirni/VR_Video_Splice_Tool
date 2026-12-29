@@ -60,6 +60,11 @@ class TimestampManager(QObject):
         self.segments.insert(target, self.segments.pop(source))
         self.segments_changed.emit()
 
+    def sort_segments(self):
+        """Put the segments in the order they appear in the video."""
+        self.segments.sort(key=lambda s: (s.start, s.end))
+        self.segments_changed.emit()
+
     def restore(self, ranges):
         """Replace all segments with (start, end) pairs."""
         self.segments = [Segment(start, end) for start, end in ranges]

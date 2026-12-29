@@ -25,6 +25,14 @@ def format_range(start, end, milliseconds=False):
     return f"{format_time(start, milliseconds)} → {format_time(end, milliseconds)}"
 
 
+def format_length(seconds):
+    return f"{seconds:.1f}s" if seconds < 60 else format_time(round(seconds))
+
+
+def format_size(size):
+    return f"{size / 1e9:.1f} GB" if size >= 1e9 else f"{size / 1e6:.0f} MB"
+
+
 class SegmentRow(NamedTuple):
     """The text shown for one segment. The tooltip has the exact times."""
 
@@ -35,10 +43,9 @@ class SegmentRow(NamedTuple):
 
     @classmethod
     def of(cls, start, end):
-        length = end - start
         return cls(
             format_range(start, end),
-            f"{length:.1f}s" if length < 60 else format_time(round(length)),
+            format_length(end - start),
             "",
             f"Selected: {format_range(start, end, True)}",
         )
@@ -149,6 +156,12 @@ class SegmentListWidget(QWidget):
         header_layout.addWidget(header)
         header_layout.addStretch(1)
 
+        self.sort_button = QPushButton("Sort")
+        self.sort_button.setObjectName("sortSegmentsButton")
+        self.sort_button.setToolTip("Put the segments back in time order")
+        self.sort_button.setEnabled(False)
+        header_layout.addWidget(self.sort_button)
+
         self.delete_button = QPushButton("Delete")
         self.delete_button.setObjectName("deleteSegmentButton")
         self.delete_button.setEnabled(False)
@@ -183,6 +196,17 @@ class SegmentListWidget(QWidget):
         self.pages.addWidget(empty_label)
         self.pages.addWidget(self.list_widget)
         layout.addWidget(self.pages)
+
+        # Segment count and total length
+        footer_layout = QHBoxLayout()
+        self.count_label = QLabel()
+        self.count_label.setObjectName("segmentCount")
+        self.total_label = QLabel()
+        self.total_label.setObjectName("segmentTotal")
+        footer_layout.addWidget(self.count_label)
+        footer_layout.addStretch(1)
+        footer_layout.addWidget(self.total_label)
+        layout.addLayout(footer_layout)
 
     def _clear_segments_internal(self):
         """Internal clear without emitting signal (for programmatic updates)"""
@@ -220,6 +244,15 @@ class SegmentListWidget(QWidget):
         self.pages.setCurrentIndex(1 if self.segments else 0)
 
         self.select(selected if selected < len(self.segments) else -1)
+
+    def set_total(self, seconds, size=None):
+        """Show the total length, with the estimated size in bytes as a tooltip"""
+        count = len(self.segments)
+        self.count_label.setText(f"{count} segment{'s' * (count != 1)}" * bool(count))
+        self.total_label.setText(f"Total {format_length(seconds)}" * bool(count))
+        self.total_label.setToolTip(
+            f"Estimated file size: about {format_size(size)}" if size else ""
+        )
 
     def build_row(self, number, row):
         """Lay out one segment: number, times over export times, and length"""
@@ -288,6 +321,7 @@ class TimelinePanel(QWidget):
     segment_selected = Signal(int)  # Segment index, or -1 for none
     segment_resized = Signal(int, float, float)  # Segment index, start, end
     segment_moved = Signal(int, int)  # Old index, new index
+    sort_requested = Signal()  # Put the segments in time order
     seek_requested = Signal(float)  # Seconds
     all_segments_cleared = Signal()  # All segments cleared
     drag_started = Signal()  # Timeline drag started
@@ -324,6 +358,7 @@ class TimelinePanel(QWidget):
         self.segment_list.segment_deleted.connect(self.segment_deleted)
         self.segment_list.all_segments_cleared.connect(self.all_segments_cleared)
         self.segment_list.segment_moved.connect(self.segment_moved)
+        self.segment_list.sort_button.clicked.connect(self.sort_segments)
         self.segment_list.segment_activated.connect(
             lambda index: self.seek_requested.emit(self.timeline.segments[index][0])
         )
@@ -352,6 +387,17 @@ class TimelinePanel(QWidget):
         self.timeline.set_segments(segments, export_ranges, pending_in_point)
         self.segment_list.segments = list(rows)
         self.segment_list.update_list()
+        self.segment_list.sort_button.setEnabled(segments != sorted(segments))
+
+    def sort_segments(self):
+        """Request time order, then keep the same segment selected"""
+        selected = self.timeline.selected
+        segment = self.timeline.segments[selected] if selected >= 0 else None
+        self.sort_requested.emit()
+        if segment:
+            index = self.timeline.segments.index(segment)
+            self.segment_list.select(index)
+            self.timeline.set_selected(index)
 
     def clear_selection(self):
         self.timeline.set_selected(-1)

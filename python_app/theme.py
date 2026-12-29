@@ -80,7 +80,7 @@ QPushButton:disabled {{
     background-color: {ACCENT_PRESSED};
 }}
 
-#viewButton, #deleteSegmentButton, #clearSegmentsButton {{
+#viewButton, #sortSegmentsButton, #deleteSegmentButton, #clearSegmentsButton {{
     padding: 4px 12px;
     font-size: 12px;
     font-weight: normal;
@@ -154,6 +154,14 @@ QPushButton:disabled {{
 }}
 #segmentLength {{
     font-size: 13px;
+}}
+#segmentCount {{
+    color: {MUTED};
+    font-size: 13px;
+}}
+#segmentTotal {{
+    font-size: 13px;
+    font-weight: bold;
 }}
 #segmentExport {{
     color: {MUTED};

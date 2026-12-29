@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from segment_store import load_segments, save_segments, set_aside, store_path
-from splice_engine import SpliceError, plan_export
+from splice_engine import SpliceEngine, SpliceError, plan_export
 from theme import DANGER_TEXT, EXPORTED, STYLE_SHEET, TEXT
 from timeline import SegmentRow, TimelinePanel
 from video_player import VideoPlayer
@@ -109,6 +109,7 @@ class VRSplicerApp(QMainWindow):
             self.timestamp_manager.resize_segment
         )
         self.timeline_panel.segment_moved.connect(self.timestamp_manager.move_segment)
+        self.timeline_panel.sort_requested.connect(self.timestamp_manager.sort_segments)
         self.timeline_panel.all_segments_cleared.connect(self.on_all_segments_cleared)
         self.timeline_panel.drag_started.connect(self.on_drag_started)
         self.timeline_panel.drag_ended.connect(self.on_drag_ended)
@@ -305,11 +306,16 @@ class VRSplicerApp(QMainWindow):
             rows[numbers[0]] = rows[numbers[0]].exported_as(start, end)
             for number in numbers[1:]:
                 rows[number] = rows[number].exported_with(numbers[0] + 1)
+        times = [(s.start, s.end) for s in segments]
         self.timeline_panel.set_segments(
-            [(s.start, s.end) for s in segments],
-            rows,
-            export_ranges,
-            self.timestamp_manager.pending_in_point,
+            times, rows, export_ranges, self.timestamp_manager.pending_in_point
+        )
+        size = None
+        if self.export_plan:
+            clips = [clip for clip, _ in self.export_plan]
+            size = SpliceEngine(self.media_index).estimate_size(clips)
+        self.timeline_panel.segment_list.set_total(
+            sum(end - start for start, end in export_ranges or times), size
         )
         self.autosave()
         self.process_button.setEnabled(bool(self.export_plan) or self.is_exporting)
