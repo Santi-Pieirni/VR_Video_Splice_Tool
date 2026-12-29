@@ -8,6 +8,7 @@
  
 ## Commands
  
+- First-time setup: `Setup.bat` (creates `venv` and downloads libmpv; needs 7-Zip)
 - Run the app: `Start.bat`
-- Run the tests: `python -m unittest discover -s tests` (needs FFmpeg to generate a test video)
-- Lint: `ruff check python_app tests`
+- Run the tests: `venv\Scripts\python.exe -m unittest discover -s tests` (needs FFmpeg to generate a test video)
+- Lint: `ruff check python_app tests setup_libmpv.py`

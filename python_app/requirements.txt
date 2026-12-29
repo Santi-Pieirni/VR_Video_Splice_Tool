@@ -1,5 +1,4 @@
-PyQt5==5.15.11
-python-vlc==3.0.21203
+PySide6-Essentials==6.12.1
+mpv==1.0.8
 av==18.1.0
-
-
+numpy==2.5.3

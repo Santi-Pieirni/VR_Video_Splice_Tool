@@ -1,6 +1,6 @@
-from PyQt5.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
-from PyQt5.QtWidgets import (
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -14,10 +14,10 @@ from PyQt5.QtWidgets import (
 class TimelineWidget(QWidget):
     """Visual timeline widget showing video duration and segment markers"""
 
-    marker_clicked = pyqtSignal(int, str)  # marker_index, marker_type (in/out)
-    position_clicked = pyqtSignal(float)  # position 0.0-1.0 when timeline is clicked
-    drag_started = pyqtSignal()  # Emitted when drag starts
-    drag_ended = pyqtSignal()  # Emitted when drag ends
+    marker_clicked = Signal(int, str)  # marker_index, marker_type (in/out)
+    position_clicked = Signal(float)  # position 0.0-1.0 when timeline is clicked
+    drag_started = Signal()  # Emitted when drag starts
+    drag_ended = Signal()  # Emitted when drag ends
 
     def __init__(self):
         super().__init__()
@@ -248,7 +248,7 @@ class TimelineWidget(QWidget):
 
     def mousePressEvent(self, event):
         """Handle mouse clicks on timeline"""
-        x = event.x()
+        x = event.position().toPoint().x()
         track_width = self.width() - 20
         position = (x - 10) / track_width
 
@@ -276,7 +276,8 @@ class TimelineWidget(QWidget):
         # Always emit position for seeking (with debounce)
         position = max(0, min(1, position))
         self.pending_seek_position = position
-        self.seek_debounce_timer.start()
+        if not self.seek_debounce_timer.isActive():
+            self.seek_debounce_timer.start()
 
         # Show drag label with current time
         if self.duration > 0:
@@ -295,7 +296,7 @@ class TimelineWidget(QWidget):
     def mouseMoveEvent(self, event):
         """Handle mouse dragging on timeline"""
         if self.is_dragging:
-            x = event.x()
+            x = event.position().toPoint().x()
             track_width = self.width() - 20
 
             # Calculate the delta from the start position
@@ -309,7 +310,8 @@ class TimelineWidget(QWidget):
 
             # Emit position for seeking (with debounce to prevent overwhelming decoder)
             self.pending_seek_position = new_position
-            self.seek_debounce_timer.start()
+            if not self.seek_debounce_timer.isActive():
+                self.seek_debounce_timer.start()
 
             # Update drag label position and text (always update label for smooth UI)
             if self.duration > 0:
@@ -342,10 +344,10 @@ class TimelineWidget(QWidget):
 class SegmentListWidget(QWidget):
     """Widget to display and manage video segments"""
 
-    segment_selected = pyqtSignal(int)  # Segment index
-    segment_deleted = pyqtSignal(int)  # Segment index
-    segment_moved = pyqtSignal(int, int)  # from_index, to_index
-    all_segments_cleared = pyqtSignal()  # All segments cleared
+    segment_selected = Signal(int)  # Segment index
+    segment_deleted = Signal(int)  # Segment index
+    segment_moved = Signal(int, int)  # from_index, to_index
+    all_segments_cleared = Signal()  # All segments cleared
 
     def __init__(self):
         super().__init__()
@@ -477,12 +479,12 @@ class SegmentListWidget(QWidget):
 class TimelinePanel(QWidget):
     """Combined timeline and segment list panel"""
 
-    segment_deleted = pyqtSignal(int)  # Segment index
-    segment_selected = pyqtSignal(int)  # Segment index
-    seek_to_position = pyqtSignal(float)  # Position 0.0-1.0
-    all_segments_cleared = pyqtSignal()  # All segments cleared
-    drag_started = pyqtSignal()  # Timeline drag started
-    drag_ended = pyqtSignal()  # Timeline drag ended
+    segment_deleted = Signal(int)  # Segment index
+    segment_selected = Signal(int)  # Segment index
+    seek_to_position = Signal(float)  # Position 0.0-1.0
+    all_segments_cleared = Signal()  # All segments cleared
+    drag_started = Signal()  # Timeline drag started
+    drag_ended = Signal()  # Timeline drag ended
 
     def __init__(self):
         super().__init__()
@@ -502,7 +504,8 @@ class TimelinePanel(QWidget):
 
         # Keyboard shortcuts info
         shortcuts_label = QLabel(
-            "Shortcuts: Space=Play/Pause, I=Set In Point, O=Set Out Point"
+            "Space=Play/Pause   I=In Point   O=Out Point   ,/.=Step Frame   "
+            "E=Switch Eye   V=Flat/Raw   R=Reset View   Drag video=Look   Wheel=Zoom"
         )
         shortcuts_label.setStyleSheet("color: white; font-size: 10px;")
         layout.addWidget(shortcuts_label)

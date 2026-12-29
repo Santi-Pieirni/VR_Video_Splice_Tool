@@ -4,8 +4,9 @@ from pathlib import Path
 
 from export_worker import ExportWorker
 from media_index import MediaIndex
-from PyQt5.QtCore import QFileInfo, QThread, pyqtSignal
-from PyQt5.QtWidgets import (
+from PySide6.QtCore import QFileInfo, QThread, Signal
+from PySide6.QtGui import QSurfaceFormat
+from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
     QGridLayout,
@@ -25,7 +26,7 @@ from video_player import VideoPlayer
 
 
 class VRSplicerApp(QMainWindow):
-    index_loaded = pyqtSignal(str, object, str)  # path, MediaIndex or None, error
+    index_loaded = Signal(str, object, str)  # path, MediaIndex or None, error
 
     def __init__(self):
         super().__init__()
@@ -39,6 +40,7 @@ class VRSplicerApp(QMainWindow):
         self.export_worker = None
         self.was_playing_before_drag = False
         self.is_dragging = False
+        self.drag_position = None
 
         self.init_ui()
 
@@ -207,6 +209,10 @@ class VRSplicerApp(QMainWindow):
         self.timestamp_manager.segments_changed.connect(self.on_segments_changed)
         self.timestamp_manager.rejected.connect(self.show_status)
         self.video_player.position_changed.connect(self.on_position_changed)
+        self.video_player.duration_changed.connect(self.on_duration_changed)
+        self.video_player.load_failed.connect(
+            lambda message: self.show_status(f"✗ {message}", "error")
+        )
 
     def select_video_file(self):
         file_path, _ = QFileDialog.getOpenFileName(
@@ -224,23 +230,12 @@ class VRSplicerApp(QMainWindow):
             self.current_video = file_path
             self.media_index = None
 
-            # Load video into player
-            if self.video_player.load_video(file_path):
-                print(f"Video loaded successfully: {file_path}")
-                self.show_status("Reading keyframes...")
-
-                # Set timeline duration
-                duration = self.video_player.vlc.get_duration()
-                self.timeline_panel.set_duration(duration)
-
-                # Clear previous timeline data
-                self.timeline_panel.clear_all()
-
-                # Clear timestamps
-                self.timestamp_manager.clear()
-                self.load_media_index(file_path)
-            else:
-                print(f"Failed to load video: {file_path}")
+            self.timeline_panel.set_duration(0)
+            self.timeline_panel.clear_all()
+            self.timestamp_manager.clear()
+            self.show_status("Reading keyframes...")
+            self.video_player.load_video(file_path)
+            self.load_media_index(file_path)
 
     def load_media_index(self, file_path):
         """Read the video's keyframes in the background."""
@@ -266,14 +261,14 @@ class VRSplicerApp(QMainWindow):
 
     def on_pending_in_point_set(self, seconds):
         """Show the pending in point on the timeline"""
-        duration = self.video_player.vlc.get_duration()
+        duration = self.video_player.duration
         if duration > 0:
             self.timeline_panel.set_pending_marker(seconds / duration)
 
     def on_segments_changed(self):
         """Refresh the timeline, segment list and export plan"""
         segments = self.timestamp_manager.segments
-        duration = self.video_player.vlc.get_duration()
+        duration = self.video_player.duration
         if duration > 0:
             self.timeline_panel.sync_timeline_with_segments(
                 [(s.start / duration, s.end / duration) for s in segments]
@@ -307,9 +302,14 @@ class VRSplicerApp(QMainWindow):
         self.process_button.setEnabled(bool(self.export_plan) or self.is_exporting)
         self.video_player.grab_focus()
 
+    def on_duration_changed(self, duration):
+        """Scale the timeline once the player knows the video's length"""
+        self.timeline_panel.set_duration(duration)
+        self.on_segments_changed()
+
     def on_position_changed(self, position):
         """Handle position change from video player"""
-        duration = self.video_player.vlc.get_duration()
+        duration = self.video_player.duration
         if duration > 0:
             relative_position = position / duration
             self.timeline_panel.update_current_position(relative_position)
@@ -330,23 +330,26 @@ class VRSplicerApp(QMainWindow):
     def on_timeline_seek(self, position):
         """Handle seek from timeline"""
         if self.current_video:
-            duration = self.video_player.vlc.get_duration()
+            duration = self.video_player.duration
             if duration > 0:
-                seek_time = position * duration
-                self.video_player.seek_to_time(seek_time)
-
-                # Pause during drag to prevent VLC from resuming playback when mouse stops
-                if self.is_dragging:
-                    self.video_player.pause_playback()
+                self.drag_position = position * duration
+                self.video_player.seek_to_time(
+                    self.drag_position, exact=not self.is_dragging
+                )
 
     def on_drag_started(self):
         """Handle timeline drag start - store playback state"""
-        self.was_playing_before_drag = self.video_player.vlc.is_playing
+        self.was_playing_before_drag = self.video_player.is_playing
         self.is_dragging = True
+        self.drag_position = None
+        self.video_player.pause_playback()
 
     def on_drag_ended(self):
         """Handle timeline drag end - restore playback state"""
         self.is_dragging = False
+        # Dragging shows keyframes, so finish on the exact frame.
+        if self.drag_position is not None:
+            self.video_player.seek_to_time(self.drag_position)
         # Remember the previous playback state.
         was_playing_before_drag = self.was_playing_before_drag
         # Clear the saved state so it cannot affect a later drag.
@@ -461,6 +464,12 @@ class VRSplicerApp(QMainWindow):
 
 
 if __name__ == "__main__":
+    # The preview's shader needs OpenGL 3.3.
+    surface_format = QSurfaceFormat()
+    surface_format.setVersion(3, 3)
+    surface_format.setProfile(QSurfaceFormat.CoreProfile)
+    QSurfaceFormat.setDefaultFormat(surface_format)
+
     app = QApplication(sys.argv)
     app.setStyleSheet(
         """
@@ -479,4 +488,4 @@ if __name__ == "__main__":
     window = VRSplicerApp()
 
     window.show()
-    sys.exit(app.exec_())
+    sys.exit(app.exec())

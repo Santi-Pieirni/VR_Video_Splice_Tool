@@ -1,15 +1,15 @@
-from PyQt5.QtCore import QObject, pyqtSignal, pyqtSlot
+from PySide6.QtCore import QObject, Signal, Slot
 from splice_engine import SpliceCancelled, SpliceEngine
 
 
 class ExportWorker(QObject):
     """Runs an export in a background thread."""
 
-    progress = pyqtSignal(int, str)
-    succeeded = pyqtSignal(str)
-    failed = pyqtSignal(str)
-    cancelled = pyqtSignal()
-    finished = pyqtSignal()
+    progress = Signal(int, str)
+    succeeded = Signal(str)
+    failed = Signal(str)
+    cancelled = Signal()
+    finished = Signal()
 
     def __init__(self, media_index, clips, output):
         super().__init__()
@@ -17,7 +17,7 @@ class ExportWorker(QObject):
         self.clips = clips
         self.output = output
 
-    @pyqtSlot()
+    @Slot()
     def run(self):
         try:
             self.engine.export(

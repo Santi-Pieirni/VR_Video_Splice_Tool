@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from PyQt5.QtCore import QObject, pyqtSignal
+from PySide6.QtCore import QObject, Signal
 
 
 def format_time(seconds, milliseconds=False):
@@ -22,9 +22,9 @@ class Segment:
 class TimestampManager(QObject):
     """Records the segments to keep."""
 
-    segments_changed = pyqtSignal()
-    pending_in_point_set = pyqtSignal(float)
-    rejected = pyqtSignal(str)
+    segments_changed = Signal()
+    pending_in_point_set = Signal(float)
+    rejected = Signal(str)
 
     def __init__(self):
         super().__init__()
