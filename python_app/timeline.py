@@ -4,6 +4,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
     QPushButton,
     QScrollBar,
     QVBoxLayout,
@@ -26,12 +27,28 @@ class SegmentListWidget(QWidget):
 
     def init_ui(self):
         layout = QVBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
         self.setLayout(layout)
 
-        # Header
+        # Header and control buttons
+        header_layout = QHBoxLayout()
         header = QLabel("Segments")
-        header.setStyleSheet("font-weight: bold; font-size: 12px;")
-        layout.addWidget(header)
+        header.setStyleSheet("font-weight: bold; font-size: 14px;")
+        header_layout.addWidget(header)
+        header_layout.addStretch(1)
+
+        self.delete_button = QPushButton("Delete")
+        self.delete_button.setObjectName("deleteSegmentButton")
+        self.delete_button.setEnabled(False)
+        self.delete_button.clicked.connect(self.delete_selected_segment)
+        header_layout.addWidget(self.delete_button)
+
+        self.clear_button = QPushButton("Clear All")
+        self.clear_button.setObjectName("clearSegmentsButton")
+        self.clear_button.clicked.connect(self.clear_all_segments)
+        header_layout.addWidget(self.clear_button)
+
+        layout.addLayout(header_layout)
 
         # Segment list
         self.list_widget = QListWidget()
@@ -54,24 +71,6 @@ class SegmentListWidget(QWidget):
         self.list_widget.currentRowChanged.connect(self.on_row_changed)
         layout.addWidget(self.list_widget)
 
-        # Control buttons
-        controls_layout = QHBoxLayout()
-
-        self.delete_button = QPushButton("Delete")
-        self.delete_button.setObjectName("deleteSegmentButton")
-        self.delete_button.setMinimumWidth(90)
-        self.delete_button.setEnabled(False)
-        self.delete_button.clicked.connect(self.delete_selected_segment)
-        controls_layout.addWidget(self.delete_button)
-
-        self.clear_button = QPushButton("Clear All")
-        self.clear_button.setObjectName("clearSegmentsButton")
-        self.clear_button.setMinimumWidth(90)
-        self.clear_button.clicked.connect(self.clear_all_segments)
-        controls_layout.addWidget(self.clear_button)
-
-        layout.addLayout(controls_layout)
-
         self.setStyleSheet(
             """
             #deleteSegmentButton {
@@ -79,8 +78,8 @@ class SegmentListWidget(QWidget):
                 color: white;
                 border: 1px solid #d68910;
                 border-radius: 4px;
-                padding: 6px 10px;
-                font-size: 14px;
+                padding: 4px 10px;
+                font-size: 12px;
                 font-weight: bold;
             }
             #deleteSegmentButton:hover {
@@ -100,8 +99,8 @@ class SegmentListWidget(QWidget):
                 color: white;
                 border: 1px solid #c0392b;
                 border-radius: 4px;
-                padding: 6px 10px;
-                font-size: 14px;
+                padding: 4px 10px;
+                font-size: 12px;
                 font-weight: bold;
             }
             #clearSegmentsButton:hover {
@@ -119,7 +118,18 @@ class SegmentListWidget(QWidget):
         self.update_list()
 
     def clear_all_segments(self):
-        """Clear all segments (user-initiated, emits signal)"""
+        """Clear all segments after confirming (user-initiated, emits signal)"""
+        if not self.segments:
+            return
+        answer = QMessageBox.question(
+            self.window(),
+            "Clear All Segments",
+            f"Delete all {len(self.segments)} segment(s)? This cannot be undone.",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return
         self._clear_segments_internal()
         self.all_segments_cleared.emit()
 
@@ -158,7 +168,7 @@ class SegmentListWidget(QWidget):
 
 
 class TimelinePanel(QWidget):
-    """Combined timeline and segment list panel"""
+    """Timeline panel, which also keeps the segment list in sync"""
 
     segment_deleted = Signal(int)  # Segment index
     segment_selected = Signal(int)  # Segment index, or -1 for none
@@ -224,21 +234,10 @@ class TimelinePanel(QWidget):
         layout.addWidget(self.scroll_bar)
         self.update_scroll_bar()
 
-        # Shortcuts info
-        shortcuts_label = QLabel(
-            "Space=Play/Pause   I=In Point   O=Out Point   ,/.=Step Frame   "
-            "E=Switch Eye   V=Flat/Raw   R=Reset View   Drag video=Look   Wheel=Zoom\n"
-            "Timeline: Wheel=Zoom   Shift+Wheel=Scroll   Drag segment edges=Adjust   "
-            "Green bar=What will be exported"
-        )
-        shortcuts_label.setStyleSheet("color: white; font-size: 10px;")
-        layout.addWidget(shortcuts_label)
-
-        # Segment list
+        # Segment list, placed beside the video by the main window
         self.segment_list = SegmentListWidget()
         self.segment_list.segment_deleted.connect(self.segment_deleted)
         self.segment_list.all_segments_cleared.connect(self.all_segments_cleared)
-        layout.addWidget(self.segment_list)
 
         # Keep the selection the same in the timeline and the list
         self.timeline.segment_selected.connect(self.segment_list.select)
@@ -246,7 +245,7 @@ class TimelinePanel(QWidget):
         self.segment_list.segment_selected.connect(self.timeline.set_selected)
         self.segment_list.segment_selected.connect(self.segment_selected)
 
-        layout.setContentsMargins(10, 0, 10, 10)
+        layout.setContentsMargins(0, 0, 0, 0)
 
     def update_scroll_bar(self):
         """Match the scroll bar to the visible part of the timeline"""

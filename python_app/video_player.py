@@ -1,62 +1,12 @@
+from preview_widget import PreviewWidget
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QFrame,
     QHBoxLayout,
     QLabel,
     QPushButton,
-    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
-
-
-class ResizeHandle(QFrame):
-    """Custom resize handle for vertical resizing"""
-
-    def __init__(self, parent_widget):
-        super().__init__()
-        self.parent_widget = parent_widget
-        self.setFrameShape(QFrame.HLine)
-        self.setStyleSheet("background-color: #555; min-height: 8px; max-height: 8px;")
-        self.setCursor(Qt.SizeVerCursor)  # Set the resize cursor properly
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-
-        self.resizing = False
-        self.resize_start_y = 0
-        self.resize_start_height = 0
-
-    def mousePressEvent(self, event):
-        """Handle mouse press on resize handle"""
-        if event.button() == Qt.LeftButton:
-            self.resizing = True
-            self.resize_start_y = event.globalPosition().toPoint().y()
-            self.resize_start_height = self.parent_widget.height()
-            event.accept()
-        else:
-            event.ignore()
-
-    def mouseMoveEvent(self, event):
-        """Handle mouse move during resizing"""
-        if self.resizing:
-            delta = event.globalPosition().toPoint().y() - self.resize_start_y
-            new_height = self.resize_start_height + delta
-            # Set minimum height to 200px
-            new_height = max(200, new_height)
-            self.parent_widget.setFixedHeight(new_height)
-            event.accept()
-        else:
-            event.ignore()
-
-    def mouseReleaseEvent(self, event):
-        """Handle mouse release to stop resizing"""
-        if event.button() == Qt.LeftButton:
-            self.resizing = False
-            event.accept()
-        else:
-            event.ignore()
-
-
-from preview_widget import PreviewWidget
 from timestamp_manager import TimestampManager, format_time
 
 
@@ -82,43 +32,30 @@ class VideoPlayer(QWidget):
 
     def init_ui(self):
         layout = QVBoxLayout()
-        layout.setContentsMargins(11, 11, 11, 0)
+        layout.setContentsMargins(0, 0, 0, 0)
         self.setLayout(layout)
 
         # Make this widget focusable to receive keyboard events
         self.setFocusPolicy(Qt.StrongFocus)
 
-        # Video widget container (holds video + resize handle)
-        self.video_container = QWidget()
-        self.video_container.setStyleSheet("background-color: #000; min-height: 600px;")
-        self.video_container.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        video_container_layout = QVBoxLayout()
-        video_container_layout.setContentsMargins(0, 0, 0, 0)
-        video_container_layout.setSpacing(0)
-        self.video_container.setLayout(video_container_layout)
-
-        video_container_layout.addWidget(self.preview, 1)
-
-        # Add vertical resize handle on bottom edge
-        self.resize_handle = ResizeHandle(self.video_container)
-        video_container_layout.addWidget(self.resize_handle)
-
-        layout.addWidget(self.video_container)
+        # The video takes all the height the controls do not need
+        self.preview.setMinimumHeight(300)
+        layout.addWidget(self.preview, 1)
 
         # Controls
         controls_layout = QHBoxLayout()
 
-        # Jump back 15 seconds (left)
-        self.jump_back_15_button = QPushButton("-15s")
-        self.jump_back_15_button.setObjectName("jumpButton")
-        self.jump_back_15_button.setMinimumWidth(155)
-        self.jump_back_15_button.clicked.connect(self.jump_back_15)
-        controls_layout.addWidget(self.jump_back_15_button)
+        # Jump back 10 seconds (left)
+        self.jump_back_10_button = QPushButton("-10s")
+        self.jump_back_10_button.setObjectName("jumpButton")
+        self.jump_back_10_button.setMinimumWidth(100)
+        self.jump_back_10_button.clicked.connect(self.jump_back_10)
+        controls_layout.addWidget(self.jump_back_10_button)
 
         # Jump back 5 seconds
         self.jump_back_5_button = QPushButton("-5s")
         self.jump_back_5_button.setObjectName("jumpButton")
-        self.jump_back_5_button.setMinimumWidth(155)
+        self.jump_back_5_button.setMinimumWidth(100)
         self.jump_back_5_button.clicked.connect(self.jump_back_5)
         controls_layout.addWidget(self.jump_back_5_button)
 
@@ -126,7 +63,7 @@ class VideoPlayer(QWidget):
         self.play_button = QPushButton("Play")
         self.play_button.setObjectName("playButton")
         self.play_button.setToolTip("Play / Pause (Space)")
-        self.play_button.setMinimumWidth(170)
+        self.play_button.setMinimumWidth(120)
         self.play_button.clicked.connect(self.toggle_playback)
         controls_layout.addWidget(self.play_button)
 
@@ -134,23 +71,23 @@ class VideoPlayer(QWidget):
         self.stop_button = QPushButton("Stop")
         self.stop_button.setObjectName("stopButton")
         self.stop_button.setToolTip("Stop playback")
-        self.stop_button.setMinimumWidth(170)
+        self.stop_button.setMinimumWidth(120)
         self.stop_button.clicked.connect(self.stop_playback)
         controls_layout.addWidget(self.stop_button)
 
         # Jump forward 5 seconds
         self.jump_forward_5_button = QPushButton("+5s")
         self.jump_forward_5_button.setObjectName("jumpButton")
-        self.jump_forward_5_button.setMinimumWidth(155)
+        self.jump_forward_5_button.setMinimumWidth(100)
         self.jump_forward_5_button.clicked.connect(self.jump_forward_5)
         controls_layout.addWidget(self.jump_forward_5_button)
 
-        # Jump forward 15 seconds (right)
-        self.jump_forward_15_button = QPushButton("+15s")
-        self.jump_forward_15_button.setObjectName("jumpButton")
-        self.jump_forward_15_button.setMinimumWidth(155)
-        self.jump_forward_15_button.clicked.connect(self.jump_forward_15)
-        controls_layout.addWidget(self.jump_forward_15_button)
+        # Jump forward 10 seconds (right)
+        self.jump_forward_10_button = QPushButton("+10s")
+        self.jump_forward_10_button.setObjectName("jumpButton")
+        self.jump_forward_10_button.setMinimumWidth(100)
+        self.jump_forward_10_button.clicked.connect(self.jump_forward_10)
+        controls_layout.addWidget(self.jump_forward_10_button)
 
         # Current and total time
         time_container_wrapper = QHBoxLayout()
@@ -354,9 +291,9 @@ class VideoPlayer(QWidget):
         elif event.key() == Qt.Key_O:
             self.set_out_point()
         elif event.key() == Qt.Key_Left:
-            self.jump_back_15()
+            self.jump_by_seconds(-10)
         elif event.key() == Qt.Key_Right:
-            self.jump_forward_15()
+            self.jump_by_seconds(10)
         elif event.key() == Qt.Key_Comma:
             self.preview.step(False)
         elif event.key() == Qt.Key_Period:
@@ -374,11 +311,11 @@ class VideoPlayer(QWidget):
         """Jump relative to the current position"""
         self.preview.seek(self.preview.position + seconds)
 
-    def jump_back_15(self):
-        self.jump_by_seconds(-15)
+    def jump_back_10(self):
+        self.jump_by_seconds(-10)
 
-    def jump_forward_15(self):
-        self.jump_by_seconds(15)
+    def jump_forward_10(self):
+        self.jump_by_seconds(10)
 
     def jump_back_5(self):
         self.jump_by_seconds(-5)
