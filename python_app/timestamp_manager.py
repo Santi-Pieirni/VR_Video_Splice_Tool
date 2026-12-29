@@ -47,6 +47,20 @@ class TimestampManager(QObject):
             self.pending_in_point = None
             self.segments_changed.emit()
 
+    def resize_segment(self, index, start, end):
+        """Change a segment's start and end."""
+        if 0 <= index < len(self.segments) and self.segments[index] != Segment(
+            start, end
+        ):
+            self.segments[index] = Segment(start, end)
+            self.segments_changed.emit()
+
+    def restore(self, ranges):
+        """Replace all segments with (start, end) pairs."""
+        self.segments = [Segment(start, end) for start, end in ranges]
+        self.pending_in_point = None
+        self.segments_changed.emit()
+
     def delete_segment(self, index):
         """Delete one segment and discard any pending in point."""
         if 0 <= index < len(self.segments):
@@ -56,6 +70,4 @@ class TimestampManager(QObject):
 
     def clear(self):
         """Delete all segments and any pending in point."""
-        self.segments = []
-        self.pending_in_point = None
-        self.segments_changed.emit()
+        self.restore([])

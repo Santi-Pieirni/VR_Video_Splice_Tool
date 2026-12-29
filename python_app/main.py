@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from segment_store import load_segments, save_segments, set_aside, store_path
 from splice_engine import SpliceError, plan_export
 from timeline import TimelinePanel
 from timestamp_manager import format_time
@@ -35,6 +36,8 @@ class VRSplicerApp(QMainWindow):
 
         self.current_video = None
         self.media_index = None
+        self.saved_segments = []
+        self.ready_message = "Ready"
         self.export_plan = []
         self.export_thread = None
         self.export_worker = None
@@ -60,7 +63,10 @@ class VRSplicerApp(QMainWindow):
         self.timeline_panel = TimelinePanel()
         self.timeline_panel.segment_selected.connect(self.on_segment_selected)
         self.timeline_panel.segment_deleted.connect(self.on_segment_deleted)
-        self.timeline_panel.seek_to_position.connect(self.on_timeline_seek)
+        self.timeline_panel.seek_requested.connect(self.on_timeline_seek)
+        self.timeline_panel.segment_resized.connect(
+            self.timestamp_manager.resize_segment
+        )
         self.timeline_panel.all_segments_cleared.connect(self.on_all_segments_cleared)
         self.timeline_panel.drag_started.connect(self.on_drag_started)
         self.timeline_panel.drag_ended.connect(self.on_drag_ended)
@@ -230,12 +236,40 @@ class VRSplicerApp(QMainWindow):
             self.current_video = file_path
             self.media_index = None
 
-            self.timeline_panel.set_duration(0)
-            self.timeline_panel.clear_all()
-            self.timestamp_manager.clear()
+            self.timeline_panel.timeline.set_duration(0)
+            self.timeline_panel.timeline.set_keyframes([])
+            self.timeline_panel.clear_selection()
+            self.restore_segments()
             self.show_status("Reading keyframes...")
             self.video_player.load_video(file_path)
             self.load_media_index(file_path)
+
+    def restore_segments(self):
+        """Load the segments saved for the current video, if any"""
+        self.ready_message = "Ready"
+        try:
+            segments = load_segments(self.current_video)
+            if segments:
+                self.ready_message = f"Restored {len(segments)} saved segment(s)"
+        except ValueError as exc:
+            segments = []
+            self.ready_message = f"✗ {exc}. It was renamed to .bad"
+            set_aside(self.current_video)
+        self.saved_segments = segments
+        self.timestamp_manager.restore(segments)
+
+    def autosave(self):
+        """Save the segments next to the video whenever they change"""
+        segments = [(s.start, s.end) for s in self.timestamp_manager.segments]
+        if not self.current_video or segments == self.saved_segments:
+            return
+        self.ready_message = "Ready"
+        try:
+            save_segments(self.current_video, segments)
+            self.saved_segments = segments
+        except OSError as exc:
+            name = store_path(self.current_video).name
+            self.show_status(f"✗ Could not save {name}: {exc}", "error")
 
     def load_media_index(self, file_path):
         """Read the video's keyframes in the background."""
@@ -256,24 +290,17 @@ class VRSplicerApp(QMainWindow):
         if media_index is None:
             self.show_status(f"✗ Cannot export this video: {error}", "error")
             return
-        self.show_status("Ready")
+        self.timeline_panel.timeline.set_keyframes(media_index.keyframe_times())
+        self.show_status(self.ready_message)
         self.on_segments_changed()
 
     def on_pending_in_point_set(self, seconds):
         """Show the pending in point on the timeline"""
-        duration = self.video_player.duration
-        if duration > 0:
-            self.timeline_panel.set_pending_marker(seconds / duration)
+        self.timeline_panel.timeline.set_pending_in_point(seconds)
 
     def on_segments_changed(self):
         """Refresh the timeline, segment list and export plan"""
         segments = self.timestamp_manager.segments
-        duration = self.video_player.duration
-        if duration > 0:
-            self.timeline_panel.sync_timeline_with_segments(
-                [(s.start / duration, s.end / duration) for s in segments]
-            )
-
         self.export_plan = []
         notes = [""] * len(segments)
         if self.media_index and segments:
@@ -281,42 +308,45 @@ class VRSplicerApp(QMainWindow):
                 self.export_plan = plan_export(
                     self.media_index, [(s.start, s.end) for s in segments]
                 )
-                self.show_status("Ready")
+                self.show_status(self.ready_message)
             except (SpliceError, ValueError, OSError) as exc:
                 self.show_status(f"✗ {exc}", "error")
+        export_ranges = []
         for clip, numbers in self.export_plan:
             start, end = (
-                format_time(self.media_index.to_seconds(ticks), milliseconds=True)
+                float(self.media_index.to_seconds(ticks))
                 for ticks in (clip.start_pts, clip.end_pts)
             )
-            notes[numbers[0]] = f"    exports as {start} → {end}"
+            export_ranges.append((start, end))
+            notes[numbers[0]] = (
+                f"    exports as {format_time(start, True)} → {format_time(end, True)}"
+            )
             for number in numbers[1:]:
                 notes[number] = f"    exports as part of segment {numbers[0] + 1}"
-        self.timeline_panel.update_segment_list(
+        self.timeline_panel.set_segments(
+            [(s.start, s.end) for s in segments],
             [
                 f"Segment {i + 1}: {format_time(s.start, True)} → "
                 f"{format_time(s.end, True)}{note}"
                 for i, (s, note) in enumerate(zip(segments, notes))
-            ]
+            ],
+            export_ranges,
+            self.timestamp_manager.pending_in_point,
         )
+        self.autosave()
         self.process_button.setEnabled(bool(self.export_plan) or self.is_exporting)
         self.video_player.grab_focus()
 
     def on_duration_changed(self, duration):
         """Scale the timeline once the player knows the video's length"""
-        self.timeline_panel.set_duration(duration)
-        self.on_segments_changed()
+        self.timeline_panel.timeline.set_duration(duration)
 
     def on_position_changed(self, position):
         """Handle position change from video player"""
-        duration = self.video_player.duration
-        if duration > 0:
-            relative_position = position / duration
-            self.timeline_panel.update_current_position(relative_position)
+        self.timeline_panel.timeline.set_position(position)
 
-    def on_segment_selected(self, index):
+    def on_segment_selected(self, _index):
         """Handle segment selection from timeline"""
-        print(f"Segment {index} selected")
         self.video_player.grab_focus()
 
     def on_segment_deleted(self, index):
@@ -327,15 +357,10 @@ class VRSplicerApp(QMainWindow):
         """Handle when all segments are cleared"""
         self.timestamp_manager.clear()
 
-    def on_timeline_seek(self, position):
+    def on_timeline_seek(self, seconds):
         """Handle seek from timeline"""
-        if self.current_video:
-            duration = self.video_player.duration
-            if duration > 0:
-                self.drag_position = position * duration
-                self.video_player.seek_to_time(
-                    self.drag_position, exact=not self.is_dragging
-                )
+        self.drag_position = seconds
+        self.video_player.seek_to_time(seconds, exact=not self.is_dragging)
 
     def on_drag_started(self):
         """Handle timeline drag start - store playback state"""

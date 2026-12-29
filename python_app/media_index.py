@@ -152,6 +152,15 @@ class MediaIndex:
     def keyframe_pts(self, index):
         return self.gop(index)[0].pts
 
+    def keyframe_times(self):
+        """Return every keyframe's time in seconds, accurate to a few frames.
+
+        Exact display times would need a read per keyframe, so this assumes they all
+        have the first keyframe's delay between decoding and display.
+        """
+        delay = self.keyframe_pts(0) - self.keyframe_dts[0]
+        return [float(self.to_seconds(dts + delay)) for dts in self.keyframe_dts]
+
     @property
     def reference_span(self):
         """Return how many recent frames may still be in the decoder's buffer."""
