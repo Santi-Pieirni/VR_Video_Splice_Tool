@@ -1,102 +1,73 @@
-from PyQt5.QtCore import QObject, pyqtSignal
+from dataclasses import dataclass
+
+from PySide6.QtCore import QObject, Signal
+
+
+def format_time(seconds, milliseconds=False):
+    """Format seconds as HH:MM:SS, optionally with milliseconds."""
+    total = round(float(seconds) * 1000) if milliseconds else int(seconds) * 1000
+    whole, fraction = divmod(max(0, total), 1000)
+    text = f"{whole // 3600:02d}:{whole // 60 % 60:02d}:{whole % 60:02d}"
+    return f"{text}.{fraction:03d}" if milliseconds else text
+
+
+@dataclass(frozen=True)
+class Segment:
+    """A section to keep, in seconds. The end is exclusive."""
+
+    start: float
+    end: float
 
 
 class TimestampManager(QObject):
-    """Manager for recording and managing edit timestamps"""
+    """Records the segments to keep."""
 
-    in_point_set = pyqtSignal(str)  # Signal when in point is set
-    out_point_set = pyqtSignal(str)  # Signal when out point is set
-    pending_in_point_set = pyqtSignal(str)  # Signal when pending in point is set
-    state_changed = pyqtSignal(str)  # Signal when state changes
+    segments_changed = Signal()
+    pending_in_point_set = Signal(float)
+    rejected = Signal(str)
 
     def __init__(self):
         super().__init__()
-        self.in_points = []
-        self.out_points = []
-        self.state = "waiting_for_in"  # "waiting_for_in" or "waiting_for_out"
+        self.segments = []
         self.pending_in_point = None
 
-    def set_in_point(self, timestamp):
-        """Set in point at given timestamp (only accepted when waiting for in)"""
-        if self.state != "waiting_for_in":
-            print(f"Ignoring in point - current state: {self.state}")
-            return None
+    def set_in_point(self, seconds):
+        """Start a segment, replacing any in point that has no out point yet."""
+        self.pending_in_point = seconds
+        self.pending_in_point_set.emit(seconds)
 
-        self.pending_in_point = timestamp
-        self.state = "waiting_for_out"
-        self.state_changed.emit(self.state)
-        self.pending_in_point_set.emit(timestamp)
-        print(f"Pending in point set at: {timestamp}")
-        return timestamp
-
-    def set_out_point(self, timestamp):
-        """Set out point at given timestamp (only accepted when waiting for out)"""
-        if self.state != "waiting_for_out":
-            print(f"Ignoring out point - current state: {self.state}")
-            return None
-
+    def set_out_point(self, seconds):
+        """Complete the pending segment."""
         if self.pending_in_point is None:
-            print("No pending in point to pair with")
-            return None
+            self.rejected.emit("Set an in point (I) before the out point")
+        elif seconds <= self.pending_in_point:
+            self.rejected.emit("The out point must be after the in point")
+        else:
+            self.segments.append(Segment(self.pending_in_point, seconds))
+            self.pending_in_point = None
+            self.segments_changed.emit()
 
-        # Create complete segment
-        self.in_points.append(self.pending_in_point)
-        self.out_points.append(timestamp)
-        self.in_point_set.emit(self.pending_in_point)
-        self.out_point_set.emit(timestamp)
+    def resize_segment(self, index, start, end):
+        """Change a segment's start and end."""
+        if 0 <= index < len(self.segments) and self.segments[index] != Segment(
+            start, end
+        ):
+            self.segments[index] = Segment(start, end)
+            self.segments_changed.emit()
 
-        # Reset for next segment
+    def restore(self, ranges):
+        """Replace all segments with (start, end) pairs."""
+        self.segments = [Segment(start, end) for start, end in ranges]
         self.pending_in_point = None
-        self.state = "waiting_for_in"
-        self.state_changed.emit(self.state)
-
-        print(f"Segment created: {self.in_points[-1]} -> {timestamp}")
-        return timestamp
-
-    def get_timestamps(self):
-        """Get all recorded in/out timestamps"""
-        return {"in_points": self.in_points, "out_points": self.out_points}
-
-    def clear_timestamps(self):
-        """Clear all recorded timestamps and reset state"""
-        self.in_points = []
-        self.out_points = []
-        self.pending_in_point = None
-        self.state = "waiting_for_in"
-        self.state_changed.emit(self.state)
-        print("Timestamps cleared")
-
-    def reset_active_pair(self):
-        """Reset the current in-progress pair without clearing completed segments"""
-        self.pending_in_point = None
-        self.state = "waiting_for_in"
-        self.state_changed.emit(self.state)
-        print("Active pair reset")
-
-    def get_state(self):
-        """Get current state"""
-        return self.state
-
-    def get_pending_in_point(self):
-        """Get current pending in point"""
-        return self.pending_in_point
-
-    def get_segment_count(self):
-        """Get number of complete segments (pairs of in/out points)"""
-        return min(len(self.in_points), len(self.out_points))
-
-    def get_segments(self):
-        """Get list of segment tuples (in_point, out_point)"""
-        segments = []
-        for i in range(min(len(self.in_points), len(self.out_points))):
-            segments.append((self.in_points[i], self.out_points[i]))
-        return segments
+        self.segments_changed.emit()
 
     def delete_segment(self, index):
-        """Delete segment at given index (removes both in and out points)"""
-        if 0 <= index < len(self.in_points) and 0 <= index < len(self.out_points):
-            self.in_points.pop(index)
-            self.out_points.pop(index)
-            print(f"Segment {index} deleted")
-            return True
-        return False
+        """Delete one segment and discard any pending in point."""
+        if 0 <= index < len(self.segments):
+            self.segments.pop(index)
+            self.pending_in_point = None
+            self.segments_changed.emit()
+
+    def clear(self):
+        """Delete all segments and any pending in point."""
+        self.restore([])

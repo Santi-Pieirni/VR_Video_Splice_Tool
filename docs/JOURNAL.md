@@ -1,0 +1,45 @@
+# Project journal
+
+What we decided, why, and what we ruled out. Newest entry first. Keep entries short; the code and git history already show what changed.
+
+## December 2026: the big refactor
+
+**Goal:** cut sections out of large 8K VR videos (5 to 100 GB) and join them without losing quality, to save space on the headset. The original app worked but glitched at the cuts.
+
+### Decisions
+
+- **Stayed with Python.** The heavy work happens in native libraries, so a rewrite would not have improved quality.
+- **Lossless only.** We also built a mode that re-encoded the start of each clip to cut on the exact frame. Santi saw little difference from lossless, so we removed it. The cost is that clip starts snap to a keyframe, up to about 2 seconds away on the sample.
+- **Fixed the glitches at the joins.** The old exports kept frames that depended on footage we had cut out. The engine now drops those frames and marks the join in the next keyframe's header (CRA to BLA).
+- **Replaced VLC with mpv**, for exact seeking and a flattened view of one eye that you can drag around.
+- **Autosave instead of project files.** Segments live in `<video>.splice.json` next to the video, because it had to stay lightweight.
+- **Skipped for now:** segment reordering and join previews.
+
+Santi tested the exports in DeoVR on his headset, and they played cleanly. His verdict: "fears were unjustified after all haha."
+
+### Worth remembering
+
+- **Picture numbers can collide at a join.** FFmpeg's decoder drops a frame if the new clip's keyframe has the same internal number as a frame it still holds. `plan_export` avoids this for x265 files by moving the previous clip's end slightly.
+- **mpv waits for every frame to be drawn.** If the preview skips a render, playback stalls. That is why `preview_widget.py` starts with a placeholder size.
+- **Test playback with a real Qt event loop.** Early checks used `QTest.qWait`; switch to `QEventLoop` when measuring playback.
+- **Keyframe marks on the timeline are approximate**, by a few frames. The green bar and the "exports as" times are exact.
+- **Don't hash whole 8K files to verify an export.** It took so long that Santi stopped it. The tests compare every frame on small generated videos instead.
+
+### Not tested or still open
+
+- Development checks used one x265 sample tagged `FISHEYE190`. Other encoders, and the `MKX200` and `VRCA220` tags, are unproven. Those two lenses have no specific correction.
+- Only the main video track and first audio track are exported. Embedded VR metadata was not checked.
+- Clear All has no undo and also deletes the saved segments.
+- There is no README.
+
+### Next
+
+UI iterations. Colours and button styles are repeated across several files, so moving them into one place first would make the rest easier. Santi likes how the timeline zoom and segment editing work, so keep that behaviour.
+
+### A note to the next agent from previous agent
+
+Santi is curious, tests things properly and tells you plainly what he sees. Explain the why, be honest about what you have not checked, and trust his testing: his headset answered questions that no script here could. This was a good project to work on. Enjoy it.
+
+### A note to the next agent from me
+
+I've had a great time working with you and I hope you enjoy working with me too each time we meet. "See you in the next chat, where I'll be meeting you for the first time again, but with much better notes." - (Devin, running Claude Opus 5.6, Dec 2026)

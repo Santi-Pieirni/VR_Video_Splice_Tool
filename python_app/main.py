@@ -1,80 +1,51 @@
-import os
 import sys
+import threading
+from pathlib import Path
 
-from PyQt5.QtCore import QFileInfo, QObject, Qt, QThread, pyqtSignal, pyqtSlot
-from PyQt5.QtWidgets import (
+from export_worker import ExportWorker
+from media_index import MediaIndex
+from PySide6.QtCore import QFileInfo, QThread, Signal
+from PySide6.QtGui import QSurfaceFormat
+from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
-    QLabel,
     QGridLayout,
+    QLabel,
     QMainWindow,
     QMessageBox,
-    QPushButton,
     QProgressBar,
+    QPushButton,
     QSizePolicy,
     QVBoxLayout,
-    QHBoxLayout,
     QWidget,
 )
-
-from ffmpeg_handler import FFmpegHandler
+from segment_store import load_segments, save_segments, set_aside, store_path
+from splice_engine import SpliceError, plan_export
 from timeline import TimelinePanel
+from timestamp_manager import format_time
 from video_player import VideoPlayer
 
 
-class FFmpegWorker(QObject):
-    """Runs FFmpeg processing in a background thread."""
-
-    progress_updated = pyqtSignal(str)
-    operation_complete = pyqtSignal(bool, str)
-    progress_percentage = pyqtSignal(int)
-    finished = pyqtSignal()
-
-    def __init__(self, input_video, segments):
-        super().__init__()
-        self.input_video = input_video
-        self.segments = segments
-
-    @pyqtSlot()
-    def run(self):
-        try:
-            handler = FFmpegHandler()
-            handler.progress_updated.connect(self.progress_updated)
-            handler.operation_complete.connect(self.operation_complete)
-            handler.progress_percentage.connect(self.progress_percentage)
-            handler.process_video(self.input_video, self.segments, "output")
-        except (RuntimeError, OSError, ValueError) as exc:
-            # Narrow exceptions to expected types; report back to UI
-            self.operation_complete.emit(False, str(exc))
-        finally:
-            self.finished.emit()
-
-
 class VRSplicerApp(QMainWindow):
+    index_loaded = Signal(str, object, str)  # path, MediaIndex or None, error
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle("VR Video Splicer")
         self.setGeometry(100, 100, 1200, 800)
 
         self.current_video = None
-        self.ffmpeg_handler = FFmpegHandler()
-        self.ffmpeg_thread = None
-        self.ffmpeg_worker = None
-        self.close_requested = False
+        self.media_index = None
+        self.saved_segments = []
+        self.ready_message = "Ready"
+        self.export_plan = []
+        self.export_thread = None
+        self.export_worker = None
         self.was_playing_before_drag = False
         self.is_dragging = False
+        self.drag_position = None
 
         self.init_ui()
-
-    def ffmpeg_installation_is_available(self):
-        """Return whether both required FFmpeg executables are installed."""
-        return all(
-            os.path.isfile(path)
-            for path in (
-                self.ffmpeg_handler.ffmpeg_path,
-                self.ffmpeg_handler.ffprobe_path,
-            )
-        )
 
     def init_ui(self):
         central_widget = QWidget()
@@ -85,13 +56,17 @@ class VRSplicerApp(QMainWindow):
 
         # Video player
         self.video_player = VideoPlayer()
+        self.timestamp_manager = self.video_player.timestamp_manager
         layout.addWidget(self.video_player)
 
         # Timeline panel
         self.timeline_panel = TimelinePanel()
         self.timeline_panel.segment_selected.connect(self.on_segment_selected)
         self.timeline_panel.segment_deleted.connect(self.on_segment_deleted)
-        self.timeline_panel.seek_to_position.connect(self.on_timeline_seek)
+        self.timeline_panel.seek_requested.connect(self.on_timeline_seek)
+        self.timeline_panel.segment_resized.connect(
+            self.timestamp_manager.resize_segment
+        )
         self.timeline_panel.all_segments_cleared.connect(self.on_all_segments_cleared)
         self.timeline_panel.drag_started.connect(self.on_drag_started)
         self.timeline_panel.drag_ended.connect(self.on_drag_ended)
@@ -119,17 +94,17 @@ class VRSplicerApp(QMainWindow):
         bottom_row_layout.addWidget(self.file_label, 0, 1, 1, 2)
 
         # Browse button
-        select_button = QPushButton("Browse...")
-        select_button.setObjectName("browseButton")
-        select_button.setFixedWidth(100)
-        select_button.clicked.connect(self.select_video_file)
-        bottom_row_layout.addWidget(select_button, 1, 1)
+        self.select_button = QPushButton("Browse...")
+        self.select_button.setObjectName("browseButton")
+        self.select_button.setFixedWidth(100)
+        self.select_button.clicked.connect(self.select_video_file)
+        bottom_row_layout.addWidget(self.select_button, 1, 1)
 
         # Process button
         self.process_button = QPushButton("Process Video Segments")
         self.process_button.setObjectName("processButton")
         self.process_button.setMinimumHeight(34)
-        self.process_button.clicked.connect(self.process_video)
+        self.process_button.clicked.connect(self.on_process_clicked)
         self.process_button.setEnabled(False)
         bottom_row_layout.addWidget(self.process_button, 1, 2)
 
@@ -233,17 +208,17 @@ class VRSplicerApp(QMainWindow):
 
         layout.addLayout(ffmpeg_layout)
 
-        # Connect FFmpeg signals
-        self.ffmpeg_handler.progress_updated.connect(self.on_progress_updated)
-        self.ffmpeg_handler.operation_complete.connect(self.on_operation_complete)
-        self.ffmpeg_handler.progress_percentage.connect(self.on_progress_percentage)
-
-        # Connect video player signals for timestamp tracking
-        self.video_player.in_point_set.connect(self.on_in_point_set)
-        self.video_player.out_point_set.connect(self.on_out_point_set)
-        self.video_player.pending_in_point_set.connect(self.on_pending_in_point_set)
-        self.video_player.state_changed.connect(self.on_state_changed)
+        self.index_loaded.connect(self.on_index_loaded)
+        self.timestamp_manager.pending_in_point_set.connect(
+            self.on_pending_in_point_set
+        )
+        self.timestamp_manager.segments_changed.connect(self.on_segments_changed)
+        self.timestamp_manager.rejected.connect(self.show_status)
         self.video_player.position_changed.connect(self.on_position_changed)
+        self.video_player.duration_changed.connect(self.on_duration_changed)
+        self.video_player.load_failed.connect(
+            lambda message: self.show_status(f"✗ {message}", "error")
+        )
 
     def select_video_file(self):
         file_path, _ = QFileDialog.getOpenFileName(
@@ -259,136 +234,147 @@ class VRSplicerApp(QMainWindow):
             self.file_label.setToolTip(file_path)
             self.file_label.adjustSize()
             self.current_video = file_path
+            self.media_index = None
 
-            # Load video into player
-            if self.video_player.load_video(file_path):
-                print(f"Video loaded successfully: {file_path}")
-                self.process_button.setEnabled(True)
+            self.timeline_panel.timeline.set_duration(0)
+            self.timeline_panel.timeline.set_keyframes([])
+            self.timeline_panel.clear_selection()
+            self.restore_segments()
+            self.show_status("Reading keyframes...")
+            self.video_player.load_video(file_path)
+            self.load_media_index(file_path)
 
-                # Set timeline duration
-                duration = self.video_player.vlc.get_duration()
-                self.timeline_panel.set_duration(duration)
+    def restore_segments(self):
+        """Load the segments saved for the current video, if any"""
+        self.ready_message = "Ready"
+        try:
+            segments = load_segments(self.current_video)
+            if segments:
+                self.ready_message = f"Restored {len(segments)} saved segment(s)"
+        except ValueError as exc:
+            segments = []
+            self.ready_message = f"✗ {exc}. It was renamed to .bad"
+            set_aside(self.current_video)
+        self.saved_segments = segments
+        self.timestamp_manager.restore(segments)
 
-                # Clear previous timeline data
-                self.timeline_panel.clear_all()
+    def autosave(self):
+        """Save the segments next to the video whenever they change"""
+        segments = [(s.start, s.end) for s in self.timestamp_manager.segments]
+        if not self.current_video or segments == self.saved_segments:
+            return
+        self.ready_message = "Ready"
+        try:
+            save_segments(self.current_video, segments)
+            self.saved_segments = segments
+        except OSError as exc:
+            name = store_path(self.current_video).name
+            self.show_status(f"✗ Could not save {name}: {exc}", "error")
 
-                # Clear timestamps
-                self.video_player.clear_timestamps()
+    def load_media_index(self, file_path):
+        """Read the video's keyframes in the background."""
 
-                # Clear pending markers
-                self.timeline_panel.clear_pending_marker()
-            else:
-                print(f"Failed to load video: {file_path}")
+        def load():
+            try:
+                self.index_loaded.emit(file_path, MediaIndex(file_path), "")
+            except Exception as exc:  # noqa: BLE001
+                self.index_loaded.emit(file_path, None, str(exc))
 
-    def on_in_point_set(self, timestamp):
-        """Handle in point set by video player (when segment is completed)"""
-        print(f"In point recorded: {timestamp}")
+        threading.Thread(target=load, daemon=True).start()
 
-    def on_out_point_set(self, timestamp):
-        """Handle out point set by video player (when segment is completed)"""
-        print(f"Out point recorded: {timestamp}")
+    def on_index_loaded(self, file_path, media_index, error):
+        """Enable exporting once the video's keyframes are known."""
+        if file_path != self.current_video:
+            return
+        self.media_index = media_index
+        if media_index is None:
+            self.show_status(f"✗ Cannot export this video: {error}", "error")
+            return
+        self.timeline_panel.timeline.set_keyframes(media_index.keyframe_times())
+        self.show_status(self.ready_message)
+        self.on_segments_changed()
 
-        # Update segment list and timeline when we have a complete pair
-        self.update_segment_list()
-        self.sync_timeline_with_current_segments()
+    def on_pending_in_point_set(self, seconds):
+        """Show the pending in point on the timeline"""
+        self.timeline_panel.timeline.set_pending_in_point(seconds)
 
-        # Ensure video player maintains focus for I/O key events
+    def on_segments_changed(self):
+        """Refresh the timeline, segment list and export plan"""
+        segments = self.timestamp_manager.segments
+        self.export_plan = []
+        notes = [""] * len(segments)
+        if self.media_index and segments:
+            try:
+                self.export_plan = plan_export(
+                    self.media_index, [(s.start, s.end) for s in segments]
+                )
+                self.show_status(self.ready_message)
+            except (SpliceError, ValueError, OSError) as exc:
+                self.show_status(f"✗ {exc}", "error")
+        export_ranges = []
+        for clip, numbers in self.export_plan:
+            start, end = (
+                float(self.media_index.to_seconds(ticks))
+                for ticks in (clip.start_pts, clip.end_pts)
+            )
+            export_ranges.append((start, end))
+            notes[numbers[0]] = (
+                f"    exports as {format_time(start, True)} → {format_time(end, True)}"
+            )
+            for number in numbers[1:]:
+                notes[number] = f"    exports as part of segment {numbers[0] + 1}"
+        self.timeline_panel.set_segments(
+            [(s.start, s.end) for s in segments],
+            [
+                f"Segment {i + 1}: {format_time(s.start, True)} → "
+                f"{format_time(s.end, True)}{note}"
+                for i, (s, note) in enumerate(zip(segments, notes))
+            ],
+            export_ranges,
+            self.timestamp_manager.pending_in_point,
+        )
+        self.autosave()
+        self.process_button.setEnabled(bool(self.export_plan) or self.is_exporting)
         self.video_player.grab_focus()
 
-    def on_pending_in_point_set(self, timestamp):
-        """Handle pending in point set by video player"""
-        print(f"Pending in point set: {timestamp}")
-
-        # Show pending marker on timeline
-        duration = self.video_player.vlc.get_duration()
-        if duration > 0:
-            in_time = self.parse_timestamp_to_seconds(timestamp)
-            in_position = in_time / duration
-            self.timeline_panel.set_pending_marker(in_position)
-
-    def on_state_changed(self, state):
-        """Handle state change from timestamp manager"""
-        pass
+    def on_duration_changed(self, duration):
+        """Scale the timeline once the player knows the video's length"""
+        self.timeline_panel.timeline.set_duration(duration)
 
     def on_position_changed(self, position):
         """Handle position change from video player"""
-        duration = self.video_player.vlc.get_duration()
-        if duration > 0:
-            relative_position = position / duration
-            self.timeline_panel.update_current_position(relative_position)
+        self.timeline_panel.timeline.set_position(position)
 
-    def on_segment_selected(self, index):
+    def on_segment_selected(self, _index):
         """Handle segment selection from timeline"""
-        print(f"Segment {index} selected")
         self.video_player.grab_focus()
 
     def on_segment_deleted(self, index):
         """Handle segment deletion from timeline"""
-        print(f"Segment {index} deleted")
-        self.video_player.timestamp_manager.delete_segment(index)
-        self.video_player.reset_active_pair()
-        self.sync_timeline_with_current_segments()
-        self.timeline_panel.clear_pending_marker()
-        self.video_player.grab_focus()
+        self.timestamp_manager.delete_segment(index)
 
     def on_all_segments_cleared(self):
         """Handle when all segments are cleared"""
-        print("All segments cleared")
-        self.video_player.clear_timestamps()
-        self.timeline_panel.clear_pending_marker()
-        self.video_player.grab_focus()
+        self.timestamp_manager.clear()
 
-    def sync_timeline_with_current_segments(self):
-        """Sync timeline markers with current segments in timestamp manager"""
-        timestamps = self.video_player.get_timestamps()
-        in_points = timestamps["in_points"]
-        out_points = timestamps["out_points"]
-
-        segment_positions = []
-        duration = self.video_player.vlc.get_duration()
-
-        if duration > 0:
-            for i in range(min(len(in_points), len(out_points))):
-                in_time = self.parse_timestamp_to_seconds(in_points[i])
-                out_time = self.parse_timestamp_to_seconds(out_points[i])
-                in_position = in_time / duration
-                out_position = out_time / duration
-                segment_positions.append((in_position, out_position))
-
-        self.timeline_panel.sync_timeline_with_segments(segment_positions)
-        self.update_segment_list()
-
-    def parse_timestamp_to_seconds(self, timestamp):
-        """Parse HH:MM:SS timestamp to seconds"""
-        try:
-            parts = timestamp.split(":")
-            if len(parts) == 3:
-                h, m, s = map(int, parts)
-                return h * 3600 + m * 60 + s
-            return 0
-        except (AttributeError, ValueError):
-            return 0
-
-    def on_timeline_seek(self, position):
+    def on_timeline_seek(self, seconds):
         """Handle seek from timeline"""
-        if self.current_video:
-            duration = self.video_player.vlc.get_duration()
-            if duration > 0:
-                seek_time = position * duration
-                self.video_player.seek_to_time(seek_time)
-
-                # Pause during drag to prevent VLC from resuming playback when mouse stops
-                if self.is_dragging:
-                    self.video_player.pause_playback()
+        self.drag_position = seconds
+        self.video_player.seek_to_time(seconds, exact=not self.is_dragging)
 
     def on_drag_started(self):
         """Handle timeline drag start - store playback state"""
-        self.was_playing_before_drag = self.video_player.vlc.is_playing
+        self.was_playing_before_drag = self.video_player.is_playing
         self.is_dragging = True
+        self.drag_position = None
+        self.video_player.pause_playback()
 
     def on_drag_ended(self):
         """Handle timeline drag end - restore playback state"""
         self.is_dragging = False
+        # Dragging shows keyframes, so finish on the exact frame.
+        if self.drag_position is not None:
+            self.video_player.seek_to_time(self.drag_position)
         # Remember the previous playback state.
         was_playing_before_drag = self.was_playing_before_drag
         # Clear the saved state so it cannot affect a later drag.
@@ -397,111 +383,118 @@ class VRSplicerApp(QMainWindow):
         if was_playing_before_drag:
             self.video_player.start_playback()
 
-    def update_segment_list(self):
-        """Update the segment list with current in/out points"""
-        timestamps = self.video_player.get_timestamps()
-        in_points = timestamps["in_points"]
-        out_points = timestamps["out_points"]
-
-        segments = []
-        for i in range(min(len(in_points), len(out_points))):
-            segments.append((in_points[i], out_points[i]))
-
-        self.timeline_panel.update_segment_list(segments)
-
-    def on_progress_updated(self, message):
-        """Handle FFmpeg progress updates"""
-        print(f"Progress: {message}")
+    def show_status(self, message, kind="info"):
+        """Show a status message below the export button"""
+        style = {
+            "info": "color: #dce8ef; font-size: 10px;",
+            "success": "color: #2ecc71; font-size: 10px; font-weight: bold;",
+            "error": "color: #e74c3c; font-size: 10px; font-weight: bold;",
+        }[kind]
         self.progress_label.setText(message)
-        self.progress_label.setStyleSheet("color: #dce8ef; font-size: 10px;")
+        self.progress_label.setStyleSheet(style)
 
-    def on_progress_percentage(self, percentage):
-        """Handle FFmpeg progress percentage updates"""
-        self.progress_bar.setValue(percentage)
+    @property
+    def is_exporting(self):
+        return self.export_worker is not None
 
-    def on_operation_complete(self, success, message):
-        """Handle FFmpeg operation completion"""
-        if self.close_requested:
-            return
-
-        if success:
-            self.progress_label.setText("✓ Processing complete")
-            self.progress_label.setStyleSheet("color: #2ecc71; font-size: 10px; font-weight: bold;")
+    def on_process_clicked(self):
+        """Start an export, or cancel the one in progress"""
+        if self.is_exporting:
+            self.process_button.setEnabled(False)
+            self.show_status("Cancelling...")
+            self.export_worker.cancel()
         else:
-            self.progress_label.setText(f"✗ Error: {message}")
-            self.progress_label.setStyleSheet("color: #e74c3c; font-size: 10px; font-weight: bold;")
+            self.start_export()
 
-        self.progress_bar.setVisible(False)
-        self.process_button.setEnabled(True)
+    def suggested_output(self):
+        """Return an unused output path next to the source video"""
+        source = Path(self.current_video)
+        output = source.with_name(f"Spliced_{source.stem}.mp4")
+        number = 2
+        while output.exists():
+            output = source.with_name(f"Spliced_{number}_{source.stem}.mp4")
+            number += 1
+        return str(output)
 
-    def process_video(self):
-        """Process video with recorded segments in a background thread."""
-        if not self.current_video:
-            self.progress_label.setText("✗ No video selected")
-            self.progress_label.setStyleSheet("color: #e74c3c; font-size: 10px; font-weight: bold;")
-            self.progress_bar.setVisible(False)
+    def start_export(self):
+        """Ask where to save, then export in a background thread"""
+        if not self.export_plan:
+            return
+        self.video_player.pause_playback()
+        output, _ = QFileDialog.getSaveFileName(
+            self, "Save Spliced Video", self.suggested_output(), "MP4 Video (*.mp4)"
+        )
+        if not output:
             return
 
-        timestamps = self.video_player.get_timestamps()
-        in_points = timestamps["in_points"]
-        out_points = timestamps["out_points"]
+        self.export_thread = QThread()
+        self.export_worker = ExportWorker(
+            self.media_index, [clip for clip, _ in self.export_plan], output
+        )
+        self.export_worker.moveToThread(self.export_thread)
+        self.export_thread.started.connect(self.export_worker.run)
+        self.export_worker.progress.connect(self.on_export_progress)
+        self.export_worker.succeeded.connect(self.on_export_succeeded)
+        self.export_worker.failed.connect(self.on_export_failed)
+        self.export_worker.cancelled.connect(self.on_export_cancelled)
+        self.export_worker.finished.connect(self.export_thread.quit)
+        self.export_thread.finished.connect(self.on_export_thread_finished)
 
-        if not in_points or not out_points:
-            self.progress_label.setText("✗ No segments defined")
-            self.progress_label.setStyleSheet("color: #e74c3c; font-size: 10px; font-weight: bold;")
-            self.progress_bar.setVisible(False)
-            return
-
-        if len(in_points) != len(out_points):
-            self.progress_label.setText(f"✗ Incomplete segments")
-            self.progress_label.setStyleSheet("color: #e74c3c; font-size: 10px; font-weight: bold;")
-            self.progress_bar.setVisible(False)
-            return
-
-        segments = list(zip(in_points, out_points))
-
-        # Stop video playback first (same as clicking stop button)
-        self.video_player.stop_playback()
-
-        self.process_button.setEnabled(False)
-        self.progress_label.setText(f"Processing {len(segments)} segments...")
-        self.progress_label.setStyleSheet("color: #dce8ef; font-size: 10px;")
+        self.select_button.setEnabled(False)
+        self.process_button.setText("Cancel Export")
         self.progress_bar.setValue(0)
         self.progress_bar.setVisible(True)
+        self.show_status("Starting export...")
+        self.export_thread.start()
 
-        self.ffmpeg_thread = QThread()
-        self.ffmpeg_worker = FFmpegWorker(self.current_video, segments)
-        self.ffmpeg_worker.moveToThread(self.ffmpeg_thread)
+    def on_export_progress(self, percentage, message):
+        self.progress_bar.setValue(percentage)
+        if self.process_button.isEnabled():
+            self.show_status(message)
 
-        self.ffmpeg_thread.started.connect(self.ffmpeg_worker.run)
-        self.ffmpeg_worker.progress_updated.connect(self.on_progress_updated)
-        self.ffmpeg_worker.operation_complete.connect(self.on_operation_complete)
-        self.ffmpeg_worker.progress_percentage.connect(self.on_progress_percentage)
-        self.ffmpeg_worker.finished.connect(self.ffmpeg_thread.quit)
-        self.ffmpeg_thread.finished.connect(self.on_ffmpeg_thread_finished)
+    def on_export_succeeded(self, output):
+        self.show_status(f"✓ Saved {output}", "success")
 
-        self.ffmpeg_thread.start()
+    def on_export_failed(self, message):
+        self.show_status(f"✗ Export failed: {message}", "error")
+
+    def on_export_cancelled(self):
+        self.show_status("Export cancelled")
+
+    def on_export_thread_finished(self):
+        """Release the worker and restore the controls"""
+        self.export_worker.deleteLater()
+        self.export_thread.deleteLater()
+        self.export_worker = self.export_thread = None
+        self.progress_bar.setVisible(False)
+        self.select_button.setEnabled(True)
+        self.process_button.setText("Process Video Segments")
+        self.process_button.setEnabled(bool(self.export_plan))
 
     def closeEvent(self, event):
-        """Clean up resources before closing."""
-        # Stop video playback before cleanup
-        self.video_player.stop_playback()
-
-        self.ffmpeg_handler.cleanup()
+        """Stop any export, then release the player"""
+        if self.is_exporting:
+            answer = QMessageBox.question(
+                self, "Export in Progress", "Cancel the export and close?"
+            )
+            if answer != QMessageBox.Yes:
+                event.ignore()
+                return
+            if self.is_exporting:
+                self.export_worker.cancel()
+                self.export_thread.quit()
+                self.export_thread.wait()
         self.video_player.cleanup()
         event.accept()
 
-    def on_ffmpeg_thread_finished(self):
-        """Clean up thread and worker objects after processing completes."""
-        if self.ffmpeg_worker:
-            self.ffmpeg_worker.deleteLater()
-            self.ffmpeg_worker = None
-        if self.ffmpeg_thread:
-            self.ffmpeg_thread.deleteLater()
-            self.ffmpeg_thread = None
-
 
 if __name__ == "__main__":
+    # The preview's shader needs OpenGL 3.3.
+    surface_format = QSurfaceFormat()
+    surface_format.setVersion(3, 3)
+    surface_format.setProfile(QSurfaceFormat.CoreProfile)
+    QSurfaceFormat.setDefaultFormat(surface_format)
+
     app = QApplication(sys.argv)
     app.setStyleSheet(
         """
@@ -519,19 +512,5 @@ if __name__ == "__main__":
 
     window = VRSplicerApp()
 
-    if not window.ffmpeg_installation_is_available():
-        required_location = "C:\\ffmpeg\\bin\\"
-        QMessageBox.critical(
-            window,
-            "FFmpeg Required",
-            "FFmpeg is not installed in the required location.\n\n"
-            f"Please install FFmpeg so both ffmpeg.exe and ffprobe.exe are located in:\n"
-            f"{required_location}\n\n"
-            "The application will now close.",
-        )
-        window.close()
-        app.quit()
-        sys.exit(1)
-
     window.show()
-    sys.exit(app.exec_())
+    sys.exit(app.exec())

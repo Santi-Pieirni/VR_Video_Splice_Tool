@@ -1,5 +1,5 @@
-from PyQt5.QtCore import QCoreApplication, Qt, QTimer, pyqtSignal
-from PyQt5.QtWidgets import (
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -29,7 +29,7 @@ class ResizeHandle(QFrame):
         """Handle mouse press on resize handle"""
         if event.button() == Qt.LeftButton:
             self.resizing = True
-            self.resize_start_y = event.globalY()
+            self.resize_start_y = event.globalPosition().toPoint().y()
             self.resize_start_height = self.parent_widget.height()
             event.accept()
         else:
@@ -38,7 +38,7 @@ class ResizeHandle(QFrame):
     def mouseMoveEvent(self, event):
         """Handle mouse move during resizing"""
         if self.resizing:
-            delta = event.globalY() - self.resize_start_y
+            delta = event.globalPosition().toPoint().y() - self.resize_start_y
             new_height = self.resize_start_height + delta
             # Set minimum height to 200px
             new_height = max(200, new_height)
@@ -56,40 +56,29 @@ class ResizeHandle(QFrame):
             event.ignore()
 
 
-from timestamp_manager import TimestampManager
-from vlc_wrapper import VLCWrapper
+from preview_widget import PreviewWidget
+from timestamp_manager import TimestampManager, format_time
 
 
 class VideoPlayer(QWidget):
-    in_point_set = pyqtSignal(str)  # Timestamp string when in point is set
-    out_point_set = pyqtSignal(str)  # Timestamp string when out point is set
-    pending_in_point_set = pyqtSignal(
-        str
-    )  # Timestamp string when pending in point is set
-    state_changed = pyqtSignal(str)  # State change from timestamp manager
-    position_changed = pyqtSignal(float)  # Current position in seconds
+    position_changed = Signal(float)  # Current position in seconds
+    duration_changed = Signal(float)  # Video length in seconds
+    load_failed = Signal(str)
 
     def __init__(self):
         super().__init__()
 
         # Initialize components
-        self.vlc = VLCWrapper()
+        self.preview = PreviewWidget()
         self.timestamp_manager = TimestampManager()
-
-        # Timer for position updates
-        self.position_timer = QTimer()
-        self.position_timer.timeout.connect(self.update_position)
 
         self.init_ui()
 
-        # Connect VLC signals
-        self.vlc.video_ended.connect(self.reset_player_state)
-
-        # Connect timestamp manager signals
-        self.timestamp_manager.in_point_set.connect(self.in_point_set)
-        self.timestamp_manager.out_point_set.connect(self.out_point_set)
-        self.timestamp_manager.pending_in_point_set.connect(self.pending_in_point_set)
-        self.timestamp_manager.state_changed.connect(self.state_changed)
+        self.preview.position_changed.connect(self.on_position_changed)
+        self.preview.duration_changed.connect(self.on_duration_changed)
+        self.preview.playing_changed.connect(self.on_playing_changed)
+        self.preview.load_failed.connect(self.load_failed)
+        self.preview.clicked.connect(self.grab_focus)
 
     def init_ui(self):
         layout = QVBoxLayout()
@@ -108,9 +97,7 @@ class VideoPlayer(QWidget):
         video_container_layout.setSpacing(0)
         self.video_container.setLayout(video_container_layout)
 
-        # Video widget (VLC will render here)
-        self.video_widget = QWidget()
-        video_container_layout.addWidget(self.video_widget)
+        video_container_layout.addWidget(self.preview, 1)
 
         # Add vertical resize handle on bottom edge
         self.resize_handle = ResizeHandle(self.video_container)
@@ -194,6 +181,32 @@ class VideoPlayer(QWidget):
 
         layout.addLayout(control_row)
 
+        # Frame stepping and view controls
+        view_row = QHBoxLayout()
+        view_row.addStretch(1)
+        for text, tooltip, action in (
+            ("◀ Frame", "Previous frame (,)", lambda: self.preview.step(False)),
+            ("Frame ▶", "Next frame (.)", lambda: self.preview.step(True)),
+            ("Switch Eye", "Show the other eye (E)", self.preview.toggle_eye),
+            (
+                "Flat / Raw",
+                "Flattened view or raw frame (V)",
+                self.preview.toggle_flattened,
+            ),
+            ("Reset View", "Centre the view (R)", self.preview.reset_view),
+        ):
+            button = QPushButton(text)
+            button.setObjectName("viewButton")
+            button.setToolTip(tooltip)
+            button.clicked.connect(lambda _checked=False, run=action: run())
+            view_row.addWidget(button)
+        view_row.addStretch(1)
+        layout.addLayout(view_row)
+
+        # Keep Space and the arrow keys for the player, not the last clicked button.
+        for button in self.findChildren(QPushButton):
+            button.setFocusPolicy(Qt.NoFocus)
+
         # Button color theming: green tinted play, red tinted stop, with hover/pressed states
         # Use object names so only these buttons are affected.
         self.setStyleSheet(
@@ -240,6 +253,20 @@ class VideoPlayer(QWidget):
                 background-color: #2874a6;
             }
 
+            #viewButton {
+                background-color: #1f1f1f;
+                color: white;
+                border: 1px solid #d6e0e8;
+                border-radius: 4px;
+                padding: 4px 12px;
+            }
+            #viewButton:hover {
+                background-color: #3a5870;
+            }
+            #viewButton:pressed {
+                background-color: #506d84;
+            }
+
             #timeContainer {
                 background-color: #3a3a3a;
                 border: 1px solid #555;
@@ -264,94 +291,59 @@ class VideoPlayer(QWidget):
             """
         )
 
-        # Initialize VLC (still renders to the inner video_widget)
-        self.vlc.init_vlc(self.video_widget)
+    @property
+    def duration(self):
+        """Video length in seconds, or 0 until it is known"""
+        return self.preview.duration
+
+    @property
+    def is_playing(self):
+        return self.preview.is_playing
 
     def load_video(self, file_path):
-        """Load a video file"""
-        success = self.vlc.load_video(file_path)
-
-        if success:
-            self.video_widget.setStyleSheet(
-                "background-color: #000; min-height: 400px;"
-            )
-        else:
-            print("Failed to load video")
-
-        return success
+        """Load a video file, paused on its first frame"""
+        self.preview.load(file_path)
 
     def toggle_playback(self):
         """Toggle between play and pause"""
-        if self.vlc.is_playing:
+        if self.is_playing:
             self.pause_playback()
         else:
             self.start_playback()
 
     def start_playback(self):
         """Start video playback"""
-        if self.vlc.start_playback():
-            self.play_button.setText("Pause")
-            self.position_timer.start(20)  # Update every 20ms
+        self.preview.play()
 
     def pause_playback(self):
         """Pause video playback"""
-        if self.vlc.pause_playback():
-            self.play_button.setText("Play")
-            self.position_timer.stop()
+        self.preview.pause()
 
     def stop_playback(self):
-        """Stop video playback and reset to beginning"""
-        self.pause_playback()
-        self.vlc.stop_playback()
+        """Pause and return to the beginning"""
+        self.preview.pause()
+        self.preview.seek(0)
+
+    def seek_to_time(self, seconds, exact=True):
+        """Seek to a time in seconds; inexact seeks are faster"""
+        self.preview.seek(seconds, exact)
+
+    def on_playing_changed(self, playing):
+        self.play_button.setText("Pause" if playing else "Play")
+
+    def on_position_changed(self, seconds):
         self.update_time_display()
+        self.position_changed.emit(seconds)
 
-    def update_playback_button(self):
-        """Update play/pause button text based on state"""
-        if self.vlc.is_playing:
-            self.play_button.setText("Pause")
-        else:
-            self.play_button.setText("Play")
-
-    def update_position(self):
-        """Update position display"""
-        try:
-            current_time = self.vlc.get_current_time()
-
-            # Update time display
-            self.update_time_display()
-
-            # Emit position signal for timeline UI
-            self.position_changed.emit(current_time)
-
-        except (RuntimeError, OSError) as e:
-            print(f"Error updating position: {e}")
+    def on_duration_changed(self, seconds):
+        self.update_time_display()
+        self.duration_changed.emit(seconds)
 
     def update_time_display(self):
         """Update the time display label"""
-        try:
-            current_time = self.vlc.get_current_time()
-            duration = self.vlc.get_duration()
-
-            current_str = self.format_time(current_time)
-            total_str = self.format_time(duration)
-            self.time_label.setText(f"{current_str} / {total_str}")
-        except (RuntimeError, OSError) as e:
-            print(f"Error updating time display: {e}")
-
-    def format_time(self, seconds):
-        """Format time in HH:MM:SS"""
-        hours = int(seconds // 3600)
-        minutes = int((seconds % 3600) // 60)
-        secs = int(seconds % 60)
-        return f"{hours:02d}:{minutes:02d}:{secs:02d}"
-
-    def seek_to_time(self, seconds):
-        """Seek to a specific time in seconds"""
-        if self.vlc.seek_to_time(seconds):
-            self.update_time_display()
-
-            # Emit position signal for timeline UI
-            self.position_changed.emit(seconds)
+        self.time_label.setText(
+            f"{format_time(self.preview.position, True)} / {format_time(self.duration)}"
+        )
 
     def keyPressEvent(self, event):
         """Handle keyboard shortcuts"""
@@ -362,123 +354,50 @@ class VideoPlayer(QWidget):
         elif event.key() == Qt.Key_O:
             self.set_out_point()
         elif event.key() == Qt.Key_Left:
-            self.jump_back()
+            self.jump_back_15()
         elif event.key() == Qt.Key_Right:
-            self.jump_forward()
+            self.jump_forward_15()
+        elif event.key() == Qt.Key_Comma:
+            self.preview.step(False)
+        elif event.key() == Qt.Key_Period:
+            self.preview.step(True)
+        elif event.key() == Qt.Key_E:
+            self.preview.toggle_eye()
+        elif event.key() == Qt.Key_V:
+            self.preview.toggle_flattened()
+        elif event.key() == Qt.Key_R:
+            self.preview.reset_view()
         else:
             super().keyPressEvent(event)
 
-    def jump_back_15(self):
-        """Jump back 15 seconds"""
-        if self.vlc.jump_by_seconds(-15):
-            QCoreApplication.processEvents()
-            self.update_time_display()
+    def jump_by_seconds(self, seconds):
+        """Jump relative to the current position"""
+        self.preview.seek(self.preview.position + seconds)
 
-            # Emit position signal for timeline UI
-            current_time = self.vlc.get_current_time()
-            self.position_changed.emit(current_time)
+    def jump_back_15(self):
+        self.jump_by_seconds(-15)
 
     def jump_forward_15(self):
-        """Jump forward 15 seconds"""
-        if self.vlc.jump_by_seconds(15):
-            QCoreApplication.processEvents()
-            self.update_time_display()
-
-            # Emit position signal for timeline UI
-            current_time = self.vlc.get_current_time()
-            self.position_changed.emit(current_time)
+        self.jump_by_seconds(15)
 
     def jump_back_5(self):
-        """Jump back 5 seconds"""
-        if self.vlc.jump_by_seconds(-5):
-            QCoreApplication.processEvents()
-            self.update_time_display()
-
-            # Emit position signal for timeline UI
-            current_time = self.vlc.get_current_time()
-            self.position_changed.emit(current_time)
+        self.jump_by_seconds(-5)
 
     def jump_forward_5(self):
-        """Jump forward 5 seconds"""
-        if self.vlc.jump_by_seconds(5):
-            QCoreApplication.processEvents()
-            self.update_time_display()
-
-            # Emit position signal for timeline UI
-            current_time = self.vlc.get_current_time()
-            self.position_changed.emit(current_time)
-
-    def jump_back(self):
-        """Jump back 15 seconds (for keyboard shortcut)"""
-        self.jump_back_15()
-
-    def jump_forward(self):
-        """Jump forward 15 seconds (for keyboard shortcut)"""
-        self.jump_forward_15()
+        self.jump_by_seconds(5)
 
     def set_in_point(self):
         """Set in point at current position"""
-        current_time = self.vlc.get_current_time()
-        timestamp = self.format_time(current_time)
-
-        self.timestamp_manager.set_in_point(timestamp)
+        self.timestamp_manager.set_in_point(self.preview.position)
 
     def set_out_point(self):
         """Set out point at current position"""
-        current_time = self.vlc.get_current_time()
-        timestamp = self.format_time(current_time)
-
-        self.timestamp_manager.set_out_point(timestamp)
-
-    def reset_player_state(self):
-        """Reset player state after end"""
-        print("Resetting player state")
-        self.pause_playback()
-        self.vlc.reset_player_state()
-        self.update_time_display()
-
-    def get_timestamps(self):
-        """Get all recorded in/out timestamps"""
-        return self.timestamp_manager.get_timestamps()
-
-    def clear_timestamps(self):
-        """Clear all recorded timestamps"""
-        self.timestamp_manager.clear_timestamps()
-
-    def get_state(self):
-        """Get current timestamp manager state"""
-        return self.timestamp_manager.get_state()
-
-    def get_pending_in_point(self):
-        """Get current pending in point"""
-        return self.timestamp_manager.get_pending_in_point()
-
-    def reset_active_pair(self):
-        """Reset the current in-progress pair"""
-        self.timestamp_manager.reset_active_pair()
+        self.timestamp_manager.set_out_point(self.preview.position)
 
     def cleanup(self):
         """Clean up resources"""
-        try:
-            # Stop playback first
-            self.stop_playback()
-        except (AttributeError, RuntimeError) as e:
-            print(f"Error stopping playback during cleanup: {e}")
-
-        try:
-            # Then clean up VLC
-            self.vlc.cleanup()
-        except (AttributeError, RuntimeError) as e:
-            print(f"Error during VLC cleanup: {e}")
-
-        # Stop timer
-        self.position_timer.stop()
+        self.preview.cleanup()
 
     def grab_focus(self):
         """Grab keyboard focus for I/O key events"""
         self.setFocus()
-
-    def set_timeline_widget(self, timeline_widget):
-        """Insert the timeline between the video and playback controls."""
-        timeline_widget.setParent(self)
-        self.layout().insertWidget(1, timeline_widget)

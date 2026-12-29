@@ -27,3 +27,7 @@ segments.txt
 segment_*.mp4
 final_spliced_output.mp4
 Spliced_*.mp4
+
+
+# Downloaded by Setup.bat
+python_app/libmpv-2.dll
